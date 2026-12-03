@@ -1,0 +1,119 @@
+id: omnicore_source
+label: OmniCore Source
+category: '[OmniCore SDR]'
+flags: [python, throttle]
+parameters:
+- id: serial
+  label: USB serial (empty for one board)
+  dtype: string
+  default: "''"
+- id: sample_rate
+  label: Sample rate (Hz)
+  dtype: int
+  default: '4000000'
+- id: iq_bits
+  label: USB IQ precision
+  dtype: int
+  options: ['12', '8']
+  default: '12'
+- id: mask
+  label: RF channels
+  dtype: int
+  default: '1'
+  options: ['1', '2', '3']
+  option_labels: ['Channel 1', 'Channel 2', 'Channels 1 and 2']
+- id: frequency
+  label: LO frequency (Hz)
+  dtype: int
+  default: '100000000'
+- id: bandwidth
+  label: RF bandwidth (Hz)
+  dtype: int
+  default: '3000000'
+- id: agc
+  label: Gain mode
+  dtype: int
+  options: ['0', '1', '2', '3']
+  option_labels: [Manual, Fast attack, Slow attack, Hybrid]
+  default: '2'
+- id: gain1
+  label: Manual RX gain 1 (dB)
+  dtype: int
+  default: '30'
+- id: gain2
+  label: Manual RX gain 2 (dB)
+  dtype: int
+  default: '30'
+- id: dc_correction
+  label: RX DC tracking
+  dtype: enum
+  options: ["'default'", "'on'", "'off'"]
+  option_labels: [Default, 'On', 'Off']
+  default: "'default'"
+  hide: part
+- id: iq_correction
+  label: RX IQ tracking
+  dtype: enum
+  options: ["'default'", "'on'", "'off'"]
+  option_labels: [Default, 'On', 'Off']
+  default: "'default'"
+  hide: part
+- id: lo_source
+  label: RX LO source
+  dtype: enum
+  options: ["'internal'", "'external'"]
+  option_labels: [Internal, External (2x RF)]
+  default: "'internal'"
+  hide: part
+- id: reference_source
+  label: 10 MHz reference
+  dtype: enum
+  options: ["'internal'", "'external'"]
+  option_labels: [Internal, External]
+  default: "'internal'"
+  hide: part
+- id: time_source
+  label: PPS time source
+  dtype: enum
+  options: ["'none'", "'external'", "'internal'", "'sync'"]
+  option_labels: [None, External, Internal, Sync]
+  default: "'none'"
+  hide: part
+- id: transfer_bytes
+  label: USB transfer size (0 = default)
+  dtype: int
+  default: '0'
+  hide: part
+- id: usb_queue_depth
+  label: USB queue depth (0 = default)
+  dtype: int
+  default: '0'
+  hide: part
+- id: host_buffer_bytes
+  label: Host ring bytes (0 = default)
+  dtype: int
+  default: '0'
+  hide: part
+inputs:
+- domain: message
+  id: command
+  optional: true
+outputs:
+- domain: stream
+  dtype: complex
+  multiplicity: ${ 2 if mask == 3 else 1 }
+asserts:
+- ${ 2083334 <= sample_rate <= 61440000 }
+- ${ iq_bits == 12 or (iq_bits == 8 and mask == 3) }
+- ${ mask in (1, 2, 3) }
+- ${ 70000000 <= frequency <= 6000000000 }
+- ${ 200000 <= bandwidth <= 56000000 }
+- ${ -3 <= gain1 <= 76 }
+- ${ -3 <= gain2 <= 76 }
+templates:
+  imports: import omnicore_gr
+  make: omnicore_gr.Source(mask=${mask}, frequency=${frequency}, bandwidth=${bandwidth}, agc=${agc}, gain1=${gain1}, gain2=${gain2}, serial=${serial}, sample_rate=${sample_rate}, iq_bits=${iq_bits}, graph=self, dc_correction=${dc_correction}, iq_correction=${iq_correction}, lo_source=${lo_source}, reference_source=${reference_source}, time_source=${time_source}, transfer_bytes=${transfer_bytes}, usb_queue_depth=${usb_queue_depth}, host_buffer_bytes=${host_buffer_bytes})
+  callbacks:
+  - set_sample_rate(${sample_rate})
+  - set_rf(${frequency}, ${bandwidth}, ${agc}, ${gain1}, ${gain2})
+file_format: 1

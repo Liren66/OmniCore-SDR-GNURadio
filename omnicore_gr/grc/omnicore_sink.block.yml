@@ -1,0 +1,98 @@
+id: omnicore_sink
+label: OmniCore Sink
+category: '[OmniCore SDR]'
+flags: [python, throttle]
+parameters:
+- id: serial
+  label: USB serial (empty for one board)
+  dtype: string
+  default: "''"
+- id: sample_rate
+  label: Sample rate (Hz)
+  dtype: int
+  default: '4000000'
+- id: iq_bits
+  label: USB IQ precision
+  dtype: int
+  options: ['12', '8']
+  default: '12'
+- id: mask
+  label: RF channels
+  dtype: int
+  default: '1'
+  options: ['1', '2', '3']
+  option_labels: ['Channel 1', 'Channel 2', 'Channels 1 and 2']
+- id: frequency
+  label: LO frequency (Hz)
+  dtype: int
+  default: '100000000'
+- id: bandwidth
+  label: RF bandwidth (Hz)
+  dtype: int
+  default: '3000000'
+- id: attenuation1
+  label: TX attenuation 1 (dB)
+  dtype: real
+  default: '60'
+- id: attenuation2
+  label: TX attenuation 2 (dB)
+  dtype: real
+  default: '60'
+- id: lo_source
+  label: TX LO source
+  dtype: enum
+  options: ["'internal'", "'external'"]
+  option_labels: [Internal, External (2x RF)]
+  default: "'internal'"
+  hide: part
+- id: reference_source
+  label: 10 MHz reference
+  dtype: enum
+  options: ["'internal'", "'external'"]
+  option_labels: [Internal, External]
+  default: "'internal'"
+  hide: part
+- id: time_source
+  label: PPS time source
+  dtype: enum
+  options: ["'none'", "'external'", "'internal'", "'sync'"]
+  option_labels: [None, External, Internal, Sync]
+  default: "'none'"
+  hide: part
+- id: transfer_bytes
+  label: USB transfer size (0 = default)
+  dtype: int
+  default: '0'
+  hide: part
+- id: usb_queue_depth
+  label: USB queue depth (0 = default)
+  dtype: int
+  default: '0'
+  hide: part
+- id: host_buffer_bytes
+  label: Host ring bytes (0 = default)
+  dtype: int
+  default: '0'
+  hide: part
+inputs:
+- domain: stream
+  dtype: complex
+  multiplicity: ${ 2 if mask == 3 else 1 }
+- domain: message
+  id: command
+  optional: true
+asserts:
+- ${ 2083334 <= sample_rate <= 61440000 }
+- ${ iq_bits == 12 or (iq_bits == 8 and mask == 3) }
+- ${ mask in (1, 2, 3) }
+- ${ 70000000 <= frequency <= 6000000000 }
+- ${ 200000 <= bandwidth <= 56000000 }
+- ${ 0 <= attenuation1 <= 89.75 }
+- ${ 0 <= attenuation2 <= 89.75 }
+templates:
+  imports: import omnicore_gr
+  make: omnicore_gr.Sink(mask=${mask}, frequency=${frequency}, bandwidth=${bandwidth}, attenuation1=${attenuation1}, attenuation2=${attenuation2}, serial=${serial}, sample_rate=${sample_rate}, iq_bits=${iq_bits}, graph=self, lo_source=${lo_source}, reference_source=${reference_source}, time_source=${time_source}, transfer_bytes=${transfer_bytes}, usb_queue_depth=${usb_queue_depth}, host_buffer_bytes=${host_buffer_bytes})
+  callbacks:
+  - set_sample_rate(${sample_rate})
+  - set_rf(${frequency}, ${bandwidth}, ${attenuation1}, ${attenuation2})
+file_format: 1

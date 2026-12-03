@@ -1,0 +1,784 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import ctypes as C
+import logging
+from threading import Event, RLock, Thread
+from weakref import WeakKeyDictionary, WeakValueDictionary
+
+from . import _och
+
+_LOGGER = logging.getLogger("omnicore_gr")
+
+# AD9361 limits matching OmniCore Host bindings/common/Mapping.hpp & configuration.cpp.
+# OCH 0.9.0+ disables the AD9361 FIR by default, giving ~2.083 MSPS minimum rate.
+MIN_SAMPLE_RATE = 2_083_334
+MAX_SAMPLE_RATE = 61_440_000
+MIN_FREQUENCY = 70_000_000
+MAX_FREQUENCY = 6_000_000_000
+MIN_BANDWIDTH = 200_000
+MAX_BANDWIDTH = 56_000_000
+RX_GAIN_MIN = -3
+TX_ATTEN_MIN = 0.0
+TX_ATTEN_MAX = 89.75
+TX_ATTEN_STEP = 0.25
+
+_SIGNAL_SOURCES = {"internal": _och.SOURCE_INTERNAL, "external": _och.SOURCE_EXTERNAL}
+_TIME_SOURCES = {
+    "none": _och.TIME_SOURCE_NONE,
+    "external": _och.TIME_SOURCE_EXTERNAL,
+    "internal": _och.TIME_SOURCE_INTERNAL,
+    "sync": _och.TIME_SOURCE_SYNC,
+}
+_SYNC_MODES = {"chain": _och.SYNC_CHAIN, "common": _och.SYNC_COMMON}
+
+_registry_lock = RLock()
+_graphs = WeakKeyDictionary()
+_unscoped = WeakValueDictionary()
+
+
+def rx_gain_max(rx_frequency_hz):
+    """Return the AD9361 manual RX gain table upper limit (dB) for the given LO."""
+    freq = float(rx_frequency_hz)
+    if freq <= 1_300_000_000:
+        return 73
+    if freq <= 4_000_000_000:
+        return 71
+    return 62
+
+
+def clamp_rx_gain(gain, rx_frequency_hz):
+    """Round and clamp manual RX gain to the AD9361 band limit; returns (value, changed)."""
+    rounded = int(round(float(gain)))
+    upper = rx_gain_max(rx_frequency_hz)
+    clamped = max(RX_GAIN_MIN, min(upper, rounded))
+    return clamped, clamped != gain
+
+
+def quantize_tx_attenuation(attenuation):
+    """Clamp TX attenuation to [0, 89.75] dB in 0.25 dB steps; returns (value, changed)."""
+    val = float(attenuation)
+    clamped = max(TX_ATTEN_MIN, min(TX_ATTEN_MAX, val))
+    quantized = round(clamped / TX_ATTEN_STEP) * TX_ATTEN_STEP
+    return quantized, quantized != val
+
+
+def _parse_signal_source(value, name="source"):
+    if isinstance(value, int) and value in (0, 1):
+        return value
+    key = str(value).strip().lower()
+    if key not in _SIGNAL_SOURCES:
+        raise ValueError(f"{name} must be 'internal' or 'external', got {value!r}")
+    return _SIGNAL_SOURCES[key]
+
+
+def _parse_time_source(value):
+    if isinstance(value, int) and value in (0, 1, 2, 3):
+        return value
+    key = str(value).strip().lower()
+    if key not in _TIME_SOURCES:
+        raise ValueError(f"time_source must be one of {tuple(_TIME_SOURCES)}, got {value!r}")
+    return _TIME_SOURCES[key]
+
+
+def _parse_sync_mode(value):
+    if isinstance(value, int) and value in (0, 1):
+        return value
+    key = str(value).strip().lower()
+    if key not in _SYNC_MODES:
+        raise ValueError(f"sync mode must be 'chain' or 'common', got {value!r}")
+    return _SYNC_MODES[key]
+
+
+def _struct_to_dict(obj):
+    out = {}
+    for field_name, _ in obj._fields_:
+        if field_name in ("struct_size", "reserved", "reserved0", "reserved_event", "pad"):
+            continue
+        val = getattr(obj, field_name)
+        if isinstance(val, bytes):
+            val = val.decode(errors="replace")
+        elif isinstance(val, C.Array):
+            val = list(val)
+        out[field_name] = val
+    return out
+
+
+def attach(block, serial, sample_rate, iq_bits, graph, *,
+           reference_source="internal", time_source="none",
+           rx_lo_source="internal", tx_lo_source="internal",
+           rx_dc_correction=None, rx_iq_correction=None, pps_enabled=None):
+    """Collect both channel masks before the scheduler starts either worker."""
+    serial = serial.strip()
+    ref_val = _parse_signal_source(reference_source, "reference_source")
+    time_val = _parse_time_source(time_source)
+    rx_lo_val = _parse_signal_source(rx_lo_source, "rx_lo_source")
+    tx_lo_val = _parse_signal_source(tx_lo_source, "tx_lo_source")
+
+    with _registry_lock:
+        radios = _unscoped if graph is None else _graphs.get(graph)
+        if radios is None:
+            radios = WeakValueDictionary()
+            _graphs[graph] = radios
+        radio = radios.get(serial)
+        if radio is None:
+            radio = Device(
+                serial, sample_rate, iq_bits,
+                reference_source=ref_val, time_source=time_val,
+                rx_lo_source=rx_lo_val, tx_lo_source=tx_lo_val,
+                rx_dc_correction=rx_dc_correction, rx_iq_correction=rx_iq_correction,
+                pps_enabled=pps_enabled,
+            )
+            radios[serial] = radio
+        else:
+            if (radio.sample_rate, radio.iq_bits) != (int(sample_rate), iq_bits):
+                raise ValueError("Source and Sink on the same OmniCore must use the same sample rate and USB IQ precision")
+            radio._merge_options(
+                reference_source=ref_val, time_source=time_val,
+                rx_lo_source=rx_lo_val, tx_lo_source=tx_lo_val,
+                rx_dc_correction=rx_dc_correction, rx_iq_correction=rx_iq_correction,
+                pps_enabled=pps_enabled,
+            )
+        radio.register(block)
+        return radio
+
+
+class Device:
+    """One shared AD9361 configuration and USB handle per physical radio."""
+
+    def __init__(self, serial="", sample_rate=4_000_000, iq_bits=12, *,
+                 reference_source="internal", time_source="none",
+                 rx_lo_source="internal", tx_lo_source="internal",
+                 rx_dc_correction=None, rx_iq_correction=None, pps_enabled=None):
+        self.serial = serial
+        self.sample_rate = int(sample_rate)
+        if not MIN_SAMPLE_RATE <= self.sample_rate <= MAX_SAMPLE_RATE or iq_bits not in (8, 12):
+            raise ValueError(
+                f"Sample rate must be {MIN_SAMPLE_RATE}..{MAX_SAMPLE_RATE} Hz and iq_bits must be 8 or 12"
+            )
+        self.iq_bits = iq_bits
+        self.actual_sample_rate = None
+        self.device_info = None
+        self._reference_source = _parse_signal_source(reference_source, "reference_source")
+        self._time_source = _parse_time_source(time_source)
+        self._rx_lo_source = _parse_signal_source(rx_lo_source, "rx_lo_source")
+        self._tx_lo_source = _parse_signal_source(tx_lo_source, "tx_lo_source")
+        self._rx_dc_correction = None if rx_dc_correction is None else bool(rx_dc_correction)
+        self._rx_iq_correction = None if rx_iq_correction is None else bool(rx_iq_correction)
+        self._pps_enabled = None if pps_enabled is None else bool(pps_enabled)
+
+        self._blocks = WeakValueDictionary()
+        self._lock = RLock()
+        self._handle = _och.Handle()
+        self._explicit_open = False
+        self._streams = {}
+        self._last_config = None
+        self._event_thread = None
+        self._event_stop = Event()
+        self._tx_burst_ack = Event()
+
+    def _merge_options(self, *, reference_source, time_source, rx_lo_source, tx_lo_source,
+                       rx_dc_correction, rx_iq_correction, pps_enabled):
+        with self._lock:
+            if reference_source != _och.SOURCE_INTERNAL:
+                if self._reference_source != _och.SOURCE_INTERNAL and self._reference_source != reference_source:
+                    raise ValueError("Conflicting reference_source on shared OmniCore Device")
+                self._reference_source = reference_source
+            if time_source != _och.TIME_SOURCE_NONE:
+                if self._time_source != _och.TIME_SOURCE_NONE and self._time_source != time_source:
+                    raise ValueError("Conflicting time_source on shared OmniCore Device")
+                self._time_source = time_source
+            if rx_lo_source != _och.SOURCE_INTERNAL:
+                self._rx_lo_source = rx_lo_source
+            if tx_lo_source != _och.SOURCE_INTERNAL:
+                self._tx_lo_source = tx_lo_source
+            if rx_dc_correction is not None:
+                self._rx_dc_correction = bool(rx_dc_correction)
+            if rx_iq_correction is not None:
+                self._rx_iq_correction = bool(rx_iq_correction)
+            if pps_enabled is not None:
+                if self._pps_enabled is not None and self._pps_enabled != bool(pps_enabled):
+                    raise ValueError("Conflicting pps_enabled on shared OmniCore Device")
+                self._pps_enabled = bool(pps_enabled)
+
+    def register(self, block):
+        with self._lock:
+            if self._handle or block.direction in self._blocks:
+                raise ValueError("Use at most one Source and one Sink per OmniCore Device")
+            self._blocks[block.direction] = block
+
+    def _is_full_reconfigure(self, new_cfg):
+        prev = self._last_config
+        if prev is None or not self._streams:
+            return False
+        if (new_cfg.sample_rate != prev.sample_rate or
+                new_cfg.rx_bandwidth != prev.rx_bandwidth or
+                new_cfg.tx_bandwidth != prev.tx_bandwidth or
+                new_cfg.rx_agc != prev.rx_agc):
+            return True
+        if _och.TX in self._streams and new_cfg.tx_frequency != prev.tx_frequency:
+            return True
+        return False
+
+    def _configure(self):
+        cfg = _och.Config()
+        self.api.default_config(C.byref(cfg))
+        cfg.sample_rate, cfg.usb_iq_bits = self.sample_rate, self.iq_bits
+        cfg.rx_mask = cfg.tx_mask = 0
+        for block in self._blocks.values():
+            block.apply_config(cfg)
+        full_reconf = self._is_full_reconfigure(cfg)
+        self.api.check(self.api.configure(self._handle, C.byref(cfg)), "configure")
+        self.api.check(self.api.get_config(self._handle, C.byref(cfg)), "get_config")
+        self._last_config = _och.Config.from_buffer_copy(cfg)
+        self.actual_sample_rate = cfg.sample_rate
+        if full_reconf:
+            tx_block = self._blocks.get(_och.TX)
+            if tx_block is not None and hasattr(tx_block, "_on_reconfigure"):
+                tx_block._on_reconfigure()
+
+    def _apply_device_options(self):
+        if self._reference_source != _och.SOURCE_INTERNAL:
+            self.set_reference_source(self._reference_source)
+        if self._time_source != _och.TIME_SOURCE_NONE:
+            self.set_time_source(self._time_source)
+        if self._rx_lo_source != _och.SOURCE_INTERNAL:
+            self.set_rx_lo_source(self._rx_lo_source)
+        if self._tx_lo_source != _och.SOURCE_INTERNAL:
+            self.set_tx_lo_source(self._tx_lo_source)
+        if self._rx_dc_correction is not None:
+            self.set_rx_dc_correction(self._rx_dc_correction)
+        if self._rx_iq_correction is not None:
+            self.set_rx_iq_correction(self._rx_iq_correction)
+        if self._pps_enabled is not None:
+            self.set_pps_enabled(self._pps_enabled)
+
+    def _poll_events(self):
+        poll = getattr(self.api, "poll_event", None)
+        if poll is None:
+            return
+        reported_error = False
+        ev = _och.Event()
+        while not self._event_stop.is_set():
+            handle = self._handle
+            if not handle:
+                return
+            ev.struct_size = C.sizeof(_och.Event)
+            rc = poll(handle, C.byref(ev), 100)
+            if rc == _och.TIMEOUT:
+                continue
+            if rc != _och.OK:
+                if not reported_error and not self._event_stop.is_set():
+                    detail = (self.api.last_error() or b"").decode(errors="replace")
+                    _LOGGER.warning("OmniCore [%s]: event polling stopped (%s): %s",
+                                    self.serial or "auto", rc, detail)
+                    reported_error = True
+                if self._event_stop.wait(0.05):
+                    return
+                continue
+            reported_error = False
+            if ev.type == _och.EVENT_TX_BURST_ACK:
+                self._tx_burst_ack.set()
+            msg = ev.message.decode(errors="replace")
+            name = _och.EVENT_NAMES.get(ev.type, f"event_{ev.type}")
+            prefix = f"OmniCore [{self.serial or 'auto'}] {name}"
+            if ev.count > 1:
+                prefix += f" x{ev.count}"
+            if ev.type in (_och.EVENT_TRANSPORT, _och.EVENT_TX_ERROR):
+                _LOGGER.error("%s: %s", prefix, msg)
+            elif ev.type in (_och.EVENT_DEVICE, _och.EVENT_TX_LATE, _och.EVENT_TX_UNDERFLOW,
+                             _och.EVENT_RX_LATE, _och.EVENT_TIME_INVALIDATED):
+                _LOGGER.warning("%s: %s", prefix, msg)
+            else:
+                _LOGGER.debug("%s: %s", prefix, msg)
+
+    def _start_event_thread(self):
+        if getattr(self.api, "poll_event", None) is None:
+            return
+        if self._event_thread is not None and self._event_thread.is_alive():
+            return
+        self._event_stop.clear()
+        self._event_thread = Thread(target=self._poll_events, name="OmniCore events", daemon=True)
+        self._event_thread.start()
+
+    def _stop_event_thread(self):
+        self._event_stop.set()
+        if self._event_thread is not None and self._event_thread.is_alive():
+            self._event_thread.join(timeout=1.0)
+        self._event_thread = None
+
+    def clear_tx_burst_ack(self):
+        self._tx_burst_ack.clear()
+
+    def wait_tx_burst_ack(self, timeout=0.2):
+        if self._event_thread is None or not self._event_thread.is_alive():
+            return False
+        return self._tx_burst_ack.wait(timeout)
+
+    def _open_handle(self):
+        self.api = _och.api()
+        if self._handle:
+            return
+        serial = self.serial.encode("utf-8") if self.serial else None
+        self.api.check(self.api.open(serial, C.byref(self._handle)), "open")
+        try:
+            get_info = getattr(self.api, "get_info", None)
+            if get_info is not None:
+                info = _och.DeviceInfo(struct_size=C.sizeof(_och.DeviceInfo))
+                self.api.check(get_info(self._handle, C.byref(info)), "get_info")
+                if info.abi_version != _och.ABI_VERSION:
+                    raise RuntimeError(
+                        f"Expected OmniCore Host ABI {_och.ABI_VERSION}, found ABI {info.abi_version}"
+                    )
+                self.device_info = _struct_to_dict(info)
+            self._configure()
+            self._apply_device_options()
+            self._start_event_thread()
+        except Exception:
+            self._close_handle()
+            raise
+
+    def _close_handle(self):
+        self._stop_event_thread()
+        if self._handle:
+            handle = self._handle
+            self._handle = _och.Handle()
+            self._last_config = None
+            self.api.check(self.api.close(handle), "close")
+
+    def open(self):
+        """Explicitly open and configure the device handle prior to streaming."""
+        with self._lock:
+            self._open_handle()
+            self._explicit_open = True
+
+    def close(self):
+        """Close an explicitly opened device handle when no streams are active."""
+        with self._lock:
+            self._explicit_open = False
+            if not self._streams:
+                self._close_handle()
+
+    def set_rf(self, block, settings):
+        with self._lock:
+            previous = block.settings
+            block.settings = settings
+            if self._handle and previous != settings:
+                try:
+                    self._configure()
+                except Exception:
+                    block.settings = previous
+                    raise
+
+    def set_sample_rate(self, sample_rate):
+        rate = int(sample_rate)
+        if not MIN_SAMPLE_RATE <= rate <= MAX_SAMPLE_RATE:
+            raise ValueError(f"Sample rate must be in {MIN_SAMPLE_RATE}..{MAX_SAMPLE_RATE} Hz")
+        with self._lock:
+            previous, self.sample_rate = self.sample_rate, rate
+            if self._handle and previous != rate:
+                try:
+                    self._configure()
+                except Exception:
+                    self.sample_rate = previous
+                    raise
+
+    def open_stream(self, direction, *, transfer_bytes=0, usb_queue_depth=0, host_buffer_bytes=0,
+                    start_flags=0, num_samples=0, start_time=0):
+        with self._lock:
+            self.api = _och.api()
+            if direction in self._streams:
+                raise RuntimeError("Stream is already open")
+            try:
+                if not self._handle:
+                    self._open_handle()
+                args = _och.StreamArgs()
+                self.api.default_stream_args(C.byref(args), direction)
+                args.format = _och.FC32
+                if transfer_bytes:
+                    tbytes = int(transfer_bytes)
+                    if not 16384 <= tbytes <= 1048576 or tbytes % 16384:
+                        raise ValueError("transfer_bytes must be a multiple of 16384 in 16384..1048576")
+                    args.transfer_bytes = tbytes
+                if usb_queue_depth:
+                    qdepth = int(usb_queue_depth)
+                    if not 2 <= qdepth <= 128:
+                        raise ValueError("usb_queue_depth must be 2..128")
+                    args.usb_queue_depth = qdepth
+                if host_buffer_bytes:
+                    hbytes = int(host_buffer_bytes)
+                    if hbytes < args.transfer_bytes * 4 or hbytes > (512 << 20):
+                        raise ValueError("host_buffer_bytes must be >= 4 * transfer_bytes and <= 512 MiB")
+                    args.host_buffer_bytes = hbytes
+                if start_flags:
+                    args.start_flags = int(start_flags)
+                if num_samples:
+                    args.num_samples = int(num_samples)
+                if start_time:
+                    t = int(start_time)
+                    args.start_time_lo = t & 0xFFFFFFFF
+                    args.start_time_hi = (t >> 32) & 0xFFFFFFFF
+
+                stream = _och.Handle()
+                self.api.check(self.api.create_stream(self._handle, C.byref(args), C.byref(stream)), "create_stream")
+                self._streams[direction] = stream
+                initial_stats = self.stats(stream)
+                if direction == _och.RX:
+                    self.api.check(self.api.start(stream), "start RX")
+                return stream, args.transfer_bytes, initial_stats
+            except Exception:
+                self.close_stream(direction)
+                raise
+
+    def stats(self, stream):
+        stats = _och.Stats(struct_size=C.sizeof(_och.Stats))
+        self.api.check(self.api.get_stats(stream, C.byref(stats)), "get_stats")
+        return {name: getattr(stats, name) for name, _ in stats._fields_[2:]}
+
+    def close_stream(self, direction, final_stats=None):
+        with self._lock:
+            stream = self._streams.pop(direction, None)
+            try:
+                if stream:
+                    try:
+                        if final_stats is not None:
+                            final_stats.update(self.stats(stream))
+                    finally:
+                        # Destroy stops the stream, joins its worker and releases it.
+                        self.api.check(self.api.destroy_stream(stream), "destroy_stream")
+            finally:
+                if self._handle and not self._streams and not self._explicit_open:
+                    self._close_handle()
+
+    def _require_handle(self):
+        if not self._handle:
+            self._open_handle()
+            self._explicit_open = True
+        return self._handle
+
+    # --- Clock, LO, Front-End Corrections, PPS, and Timebase ---
+
+    def set_reference_source(self, source):
+        val = _parse_signal_source(source, "reference_source")
+        with self._lock:
+            self._reference_source = val
+            if self._handle:
+                self.api.check(self.api.set_reference_source(self._handle, val), "set_reference_source")
+
+    def get_reference_status(self):
+        with self._lock:
+            h = self._require_handle()
+            st = _och.ReferenceStatus(struct_size=C.sizeof(_och.ReferenceStatus))
+            self.api.check(self.api.get_reference_status(h, C.byref(st)), "get_reference_status")
+            return _struct_to_dict(st)
+
+    def set_rx_lo_source(self, source):
+        val = _parse_signal_source(source, "rx_lo_source")
+        with self._lock:
+            self._rx_lo_source = val
+            if self._handle:
+                self.api.check(self.api.set_rx_lo_source(self._handle, val), "set_rx_lo_source")
+
+    def set_tx_lo_source(self, source):
+        val = _parse_signal_source(source, "tx_lo_source")
+        with self._lock:
+            self._tx_lo_source = val
+            if self._handle:
+                self.api.check(self.api.set_tx_lo_source(self._handle, val), "set_tx_lo_source")
+
+    def get_lo_source(self):
+        with self._lock:
+            h = self._require_handle()
+            cfg = _och.LoSourceConfig(struct_size=C.sizeof(_och.LoSourceConfig))
+            self.api.check(self.api.get_lo_source(h, C.byref(cfg)), "get_lo_source")
+            return _struct_to_dict(cfg)
+
+    def set_rx_dc_correction(self, enabled):
+        val = 1 if enabled else 0
+        with self._lock:
+            self._rx_dc_correction = bool(enabled)
+            if self._handle:
+                self.api.check(self.api.set_rx_dc_correction(self._handle, val), "set_rx_dc_correction")
+
+    def set_rx_iq_correction(self, enabled):
+        val = 1 if enabled else 0
+        with self._lock:
+            self._rx_iq_correction = bool(enabled)
+            if self._handle:
+                self.api.check(self.api.set_rx_iq_correction(self._handle, val), "set_rx_iq_correction")
+
+    def get_rx_correction(self):
+        with self._lock:
+            h = self._require_handle()
+            cfg = _och.RxCorrectionConfig(struct_size=C.sizeof(_och.RxCorrectionConfig))
+            self.api.check(self.api.get_rx_correction(h, C.byref(cfg)), "get_rx_correction")
+            return {"dc_enabled": bool(cfg.dc_enabled), "iq_enabled": bool(cfg.iq_enabled)}
+
+    def set_pps_enabled(self, enabled):
+        val = 1 if enabled else 0
+        with self._lock:
+            self._pps_enabled = bool(enabled)
+            if self._handle:
+                self.api.check(self.api.set_pps_enabled(self._handle, val), "set_pps_enabled")
+
+    def set_time_source(self, source):
+        val = _parse_time_source(source)
+        with self._lock:
+            self._time_source = val
+            if self._handle:
+                self.api.check(self.api.set_time_source(self._handle, val), "set_time_source")
+
+    def get_time(self):
+        with self._lock:
+            h = self._require_handle()
+            st = _och.TimeStatus(struct_size=C.sizeof(_och.TimeStatus))
+            self.api.check(self.api.get_time(h, C.byref(st)), "get_time")
+            return _struct_to_dict(st)
+
+    def set_time(self, ticks, at_next_pps=False):
+        with self._lock:
+            h = self._require_handle()
+            self.api.check(self.api.set_time(h, int(ticks), 1 if at_next_pps else 0), "set_time")
+
+    # --- Multi-board Sync ---
+
+    def get_sync_status(self):
+        with self._lock:
+            h = self._require_handle()
+            st = _och.SyncStatus(struct_size=C.sizeof(_och.SyncStatus))
+            self.api.check(self.api.get_sync_status(h, C.byref(st)), "get_sync_status")
+            return _struct_to_dict(st)
+
+    def set_sync(self, *, ref_out=False, trig_out=False, trig_falling=False,
+                 trig_width=80, trig_period=0, loopback=False):
+        with self._lock:
+            h = self._require_handle()
+            cfg = _och.SyncConfig()
+            self.api.default_sync_config(C.byref(cfg))
+            cfg.ref_out = 1 if ref_out else 0
+            cfg.trig_out = 1 if trig_out else 0
+            cfg.trig_falling = 1 if trig_falling else 0
+            cfg.trig_width = int(trig_width)
+            cfg.trig_period = int(trig_period)
+            cfg.loopback = 1 if loopback else 0
+            self.api.check(self.api.set_sync(h, C.byref(cfg)), "set_sync")
+
+    def sync_trigger(self, mode=_och.SYNC_TRIGGER_NOW):
+        with self._lock:
+            h = self._require_handle()
+            self.api.check(self.api.sync_trigger(h, int(mode)), "sync_trigger")
+
+    def sync_clear(self):
+        with self._lock:
+            h = self._require_handle()
+            self.api.check(self.api.sync_clear(h), "sync_clear")
+
+    def mcs_step(self, step):
+        with self._lock:
+            h = self._require_handle()
+            self.api.check(self.api.mcs_step(h, int(step)), "mcs_step")
+
+    # --- Hardware Frequency Hopping (OCH >= 0.9.0) ---
+
+    def _require_hop(self):
+        if getattr(self.api, "hop_prepare", None) is None:
+            raise RuntimeError(
+                f"Hardware frequency hopping requires OmniCore Host >= 0.9.0 (found {self.api.version_str})"
+            )
+
+    @staticmethod
+    def _build_hop_channels(items):
+        count = len(items)
+        arr = (_och.HopChannel * count)()
+        for idx, item in enumerate(items):
+            ch = arr[idx]
+            if isinstance(item, _och.HopChannel):
+                C.memmove(C.byref(ch), C.byref(item), C.sizeof(_och.HopChannel))
+                ch.struct_size = C.sizeof(_och.HopChannel)
+                continue
+            ch.struct_size = C.sizeof(_och.HopChannel)
+            if isinstance(item, dict):
+                ch.frequency_hz = int(item["frequency_hz"])
+                ch.gain_or_atten_db = float(item.get("gain_or_atten_db", 0.0))
+                raw = item.get("raw")
+                if raw is not None:
+                    raw_bytes = bytes(raw)
+                    if len(raw_bytes) != 32:
+                        raise ValueError("HopChannel raw fastlock profile must be 32 bytes")
+                    ch.has_raw = 1
+                    C.memmove(ch.raw, raw_bytes, 32)
+            else:
+                freq, gain = item
+                ch.frequency_hz = int(freq)
+                ch.gain_or_atten_db = float(gain)
+        return arr
+
+    @staticmethod
+    def _build_hop_steps(items):
+        count = len(items)
+        arr = (_och.HopStep * count)()
+        for idx, item in enumerate(items):
+            step = arr[idx]
+            if isinstance(item, _och.HopStep):
+                C.memmove(C.byref(step), C.byref(item), C.sizeof(_och.HopStep))
+                continue
+            if isinstance(item, dict):
+                step.rx_id = int(item.get("rx_id", _och.HOP_SKIP_ID))
+                step.tx_id = int(item.get("tx_id", _och.HOP_SKIP_ID))
+                step.dwell_ticks = int(item.get("dwell_ticks", 0))
+                step.flags = int(item.get("flags", 0))
+            else:
+                rx_id = item[0]
+                tx_id = item[1]
+                dwell_ticks = item[2] if len(item) > 2 else 0
+                flags = item[3] if len(item) > 3 else 0
+                step.rx_id = int(rx_id)
+                step.tx_id = int(tx_id)
+                step.dwell_ticks = int(dwell_ticks)
+                step.flags = int(flags)
+        return arr
+
+    def hop_prepare(self, *, rx_channels=(), tx_channels=(), steps=(),
+                    dwell_us=_och.HOP_DEFAULT_DWELL_US, guard_us=_och.HOP_DEFAULT_GUARD_US,
+                    flags=None, spi_div=None, readback=False):
+        with self._lock:
+            h = self._require_handle()
+            self._require_hop()
+            plan = _och.HopPlan()
+            self.api.default_hop_plan(C.byref(plan))
+            rx_arr = self._build_hop_channels(rx_channels) if rx_channels else None
+            tx_arr = self._build_hop_channels(tx_channels) if tx_channels else None
+            step_arr = self._build_hop_steps(steps) if steps else None
+
+            if rx_arr is not None:
+                plan.rx_channels = C.cast(rx_arr, C.POINTER(_och.HopChannel))
+                plan.rx_channel_count = len(rx_channels)
+            if tx_arr is not None:
+                plan.tx_channels = C.cast(tx_arr, C.POINTER(_och.HopChannel))
+                plan.tx_channel_count = len(tx_channels)
+            if step_arr is not None:
+                plan.steps = C.cast(step_arr, C.POINTER(_och.HopStep))
+                plan.step_count = len(steps)
+            if flags is not None:
+                plan.flags = int(flags)
+            if spi_div is not None:
+                plan.spi_div = int(spi_div)
+
+            timing = _och.HopTiming(struct_size=C.sizeof(_och.HopTiming))
+            if dwell_us is not None:
+                rate = self.actual_sample_rate or self.sample_rate
+                self.api.check(
+                    self.api.hop_plan_set_timing(C.byref(plan), int(rate), float(dwell_us), float(guard_us), C.byref(timing)),
+                    "hop_plan_set_timing",
+                )
+
+            rx_out = (_och.HopChannel * len(rx_channels))() if (readback and rx_channels) else None
+            tx_out = (_och.HopChannel * len(tx_channels))() if (readback and tx_channels) else None
+            if rx_out is not None:
+                for ch in rx_out:
+                    ch.struct_size = C.sizeof(_och.HopChannel)
+            if tx_out is not None:
+                for ch in tx_out:
+                    ch.struct_size = C.sizeof(_och.HopChannel)
+
+            self.api.check(
+                self.api.hop_prepare(h, C.byref(plan), rx_out, tx_out),
+                "hop_prepare",
+            )
+            result = {"timing": _struct_to_dict(timing)}
+            if rx_out is not None:
+                result["rx_dict"] = [
+                    {
+                        "frequency_hz": ch.frequency_hz,
+                        "gain_or_atten_db": ch.gain_or_atten_db,
+                        "has_raw": bool(ch.has_raw),
+                        "raw": bytes(ch.raw),
+                    }
+                    for ch in rx_out
+                ]
+            if tx_out is not None:
+                result["tx_dict"] = [
+                    {
+                        "frequency_hz": ch.frequency_hz,
+                        "gain_or_atten_db": ch.gain_or_atten_db,
+                        "has_raw": bool(ch.has_raw),
+                        "raw": bytes(ch.raw),
+                    }
+                    for ch in tx_out
+                ]
+            return result
+
+    def hop_arm(self, start_ticks=0, *, flags=0, dwell_ticks=0, guard_ticks=0, spi_div=0, now=False):
+        with self._lock:
+            h = self._require_handle()
+            self._require_hop()
+            eff_flags = int(flags)
+            if now:
+                eff_flags |= _och.HOP_ARM_NOW
+            self.api.check(
+                self.api.hop_arm(h, int(start_ticks), eff_flags, int(dwell_ticks), int(guard_ticks), int(spi_div)),
+                "hop_arm",
+            )
+
+    def hop_set_timing(self, dwell_us, guard_us=_och.HOP_DEFAULT_GUARD_US):
+        with self._lock:
+            h = self._require_handle()
+            self._require_hop()
+            timing = _och.HopTiming(struct_size=C.sizeof(_och.HopTiming))
+            self.api.check(
+                self.api.hop_set_timing(h, float(dwell_us), float(guard_us), C.byref(timing)),
+                "hop_set_timing",
+            )
+            return _struct_to_dict(timing)
+
+    def hop_get_timing(self):
+        with self._lock:
+            h = self._require_handle()
+            self._require_hop()
+            timing = _och.HopTiming(struct_size=C.sizeof(_och.HopTiming))
+            self.api.check(self.api.hop_get_timing(h, C.byref(timing)), "hop_get_timing")
+            return _struct_to_dict(timing)
+
+    def hop_status(self):
+        with self._lock:
+            h = self._require_handle()
+            self._require_hop()
+            st = _och.HopStatus(struct_size=C.sizeof(_och.HopStatus))
+            self.api.check(self.api.hop_get_status(h, C.byref(st)), "hop_get_status")
+            return _struct_to_dict(st)
+
+    def hop_stop(self):
+        with self._lock:
+            h = self._require_handle()
+            self._require_hop()
+            st = _och.HopStatus(struct_size=C.sizeof(_och.HopStatus))
+            self.api.check(self.api.hop_stop(h, C.byref(st)), "hop_stop")
+            return _struct_to_dict(st)
+
+
+def multi_sync(devices, *, mode="chain", master_external_ref=False, mcs=True,
+               loopback=False, lock_timeout_ms=15000, monitor_period=0, start_time=0):
+    """Synchronize a group of OmniCore Devices (devices[0] is master)."""
+    devs = [getattr(d, "device", d) for d in devices]
+    if not devs:
+        raise ValueError("multi_sync requires at least one Device")
+    api = _och.api()
+    handles = (_och.Handle * len(devs))()
+    for idx, dev in enumerate(devs):
+        dev.open()
+        handles[idx] = dev._handle
+
+    args = _och.MultiSyncArgs()
+    api.default_multi_sync_args(C.byref(args))
+    args.mode = _parse_sync_mode(mode)
+    args.master_external_ref = 1 if master_external_ref else 0
+    args.mcs = 1 if mcs else 0
+    args.loopback = 1 if loopback else 0
+    args.lock_timeout_ms = int(lock_timeout_ms)
+    args.monitor_period = int(monitor_period)
+    args.start_time = int(start_time)
+
+    results = (_och.MultiSyncResult * len(devs))()
+    for idx in range(len(devs)):
+        results[idx].struct_size = C.sizeof(_och.MultiSyncResult)
+
+    api.check(api.multi_sync(handles, len(devs), C.byref(args), results), "multi_sync")
+    return [_struct_to_dict(results[idx]) for idx in range(len(devs))]

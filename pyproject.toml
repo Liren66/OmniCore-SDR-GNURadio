@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omnicore-gr"
+version = "0.3.0"
+description = "OmniCore SDR USB source and sink for GNU Radio 3.9/3.10"
+readme = "README.md"
+requires-python = ">=3.8"
+license = {file = "LICENSE"}
+dependencies = ["numpy"]
+
+[project.urls]
+Homepage = "https://github.com/Liren66/OmniCore-SDR-GNURadio"
+Repository = "https://github.com/Liren66/OmniCore-SDR-GNURadio"
+Issues = "https://github.com/Liren66/OmniCore-SDR-GNURadio/issues"
+
+[project.scripts]
+omnicore-grc = "omnicore_gr.launcher:main"
+
+[tool.setuptools]
+packages = ["omnicore_gr"]
+
+[tool.setuptools.package-data]
+omnicore_gr = ["grc/*.block.yml"]

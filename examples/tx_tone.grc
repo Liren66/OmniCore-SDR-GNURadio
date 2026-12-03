@@ -1,0 +1,30 @@
+options:
+  parameters:
+    id: omnicore_tx_tone
+    title: OmniCore USB TX1 finite tone
+    generate_options: no_gui
+    run_options: run
+    output_language: python
+  states: {coordinate: [8, 8], state: enabled}
+blocks:
+- name: samp_rate
+  id: variable
+  parameters: {value: '4000000'}
+  states: {coordinate: [256, 8], state: enabled}
+- name: tone
+  id: analog_sig_source_x
+  parameters: {type: complex, freq: '100000', amp: '0.1', samp_rate: samp_rate, minoutbuf: '262144'}
+  states: {coordinate: [8, 256], state: enabled}
+- name: finite
+  id: blocks_head
+  parameters: {type: complex, num_items: samp_rate, minoutbuf: '262144'}
+  states: {coordinate: [280, 256], state: enabled}
+- name: tx1
+  id: omnicore_sink
+  parameters: {sample_rate: samp_rate, frequency: '1000000000', mask: '1', attenuation1: '89.75'}
+  states: {coordinate: [504, 228], state: enabled}
+connections:
+- [tone, '0', finite, '0']
+- [finite, '0', tx1, '0']
+metadata:
+  file_format: 1

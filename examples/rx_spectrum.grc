@@ -1,0 +1,28 @@
+options:
+  parameters:
+    id: omnicore_rx_spectrum
+    title: OmniCore USB RX Spectrum
+    generate_options: qt_gui
+    output_language: python
+  states: {coordinate: [8, 8], state: enabled}
+blocks:
+- name: samp_rate
+  id: variable
+  parameters: {value: '4000000'}
+  states: {coordinate: [216, 8], state: enabled}
+- name: center_freq
+  id: variable
+  parameters: {value: '100000000'}
+  states: {coordinate: [360, 8], state: enabled}
+- name: omnicore_source_0
+  id: omnicore_source
+  parameters: {sample_rate: samp_rate, frequency: center_freq, bandwidth: '3000000', mask: '1'}
+  states: {coordinate: [230, 132], state: enabled}
+- name: qtgui_freq_sink_x_0
+  id: qtgui_freq_sink_x
+  parameters: {type: complex, fc: center_freq, bw: samp_rate, name: '"RX1"', average: '0.2'}
+  states: {coordinate: [550, 132], state: enabled}
+connections:
+- [omnicore_source_0, '0', qtgui_freq_sink_x_0, '0']
+metadata:
+  file_format: 1
