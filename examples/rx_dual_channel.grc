@@ -1,0 +1,108 @@
+options:
+  parameters:
+    id: omnicore_rx_dual_channel
+    title: OmniCore 2R Synchronous Dual-Channel RX (20 MS/s)
+    generate_options: qt_gui
+    output_language: python
+  states:
+    coordinate: [8, 8]
+    state: enabled
+
+blocks:
+- name: samp_rate
+  id: variable
+  parameters:
+    value: '20000000'
+  states:
+    coordinate: [200, 8]
+    state: enabled
+- name: center_freq
+  id: variable_qtgui_range
+  parameters:
+    label: Center Frequency (Hz)
+    min_len: '200'
+    orient: QtCore.Qt.Horizontal
+    rangeType: float
+    start: '70000000'
+    step: '100000'
+    stop: '6000000000'
+    value: '98000000'
+    widget: counter_slider
+    gui_hint: '0,0,1,2'
+  states:
+    coordinate: [312, 8]
+    state: enabled
+- name: rx_gain
+  id: variable_qtgui_range
+  parameters:
+    label: Manual Gain (dB, when AGC=Manual)
+    min_len: '200'
+    orient: QtCore.Qt.Horizontal
+    rangeType: int
+    start: '-3'
+    step: '1'
+    stop: '73'
+    value: '40'
+    widget: counter_slider
+    gui_hint: '1,0,1,2'
+  states:
+    coordinate: [488, 8]
+    state: enabled
+- name: omnicore_source_0
+  id: omnicore_source
+  parameters:
+    agc: '2'
+    bandwidth: '18000000'
+    frequency: int(center_freq)
+    gain1: rx_gain
+    gain2: rx_gain
+    iq_bits: '12'
+    mask: '3'
+    sample_rate: samp_rate
+    serial: "''"
+  states:
+    coordinate: [144, 180]
+    state: enabled
+- name: qtgui_freq_sink_x_0
+  id: qtgui_freq_sink_x
+  parameters:
+    autoscale: 'False'
+    average: '0.2'
+    bw: samp_rate
+    fc: center_freq
+    fftsize: '4096'
+    grid: 'True'
+    gui_hint: '2,0,1,2'
+    label1: RX1
+    label2: RX2
+    name: '"Dual-Channel RX Spectrum (RX1 + RX2)"'
+    nconnections: '2'
+    type: complex
+    ymax: '0'
+    ymin: '-105'
+  states:
+    coordinate: [520, 148]
+    state: enabled
+- name: qtgui_time_sink_x_0
+  id: qtgui_time_sink_x
+  parameters:
+    autoscale: 'True'
+    grid: 'True'
+    gui_hint: '3,0,1,2'
+    name: '"Dual-Channel Baseband Waveform"'
+    nconnections: '2'
+    size: '2048'
+    srate: samp_rate
+    type: complex
+  states:
+    coordinate: [520, 300]
+    state: enabled
+
+connections:
+- [omnicore_source_0, '0', qtgui_freq_sink_x_0, '0']
+- [omnicore_source_0, '1', qtgui_freq_sink_x_0, '1']
+- [omnicore_source_0, '0', qtgui_time_sink_x_0, '0']
+- [omnicore_source_0, '1', qtgui_time_sink_x_0, '1']
+
+metadata:
+  file_format: 1

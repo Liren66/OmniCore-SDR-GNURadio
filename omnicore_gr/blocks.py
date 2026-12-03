@@ -44,8 +44,11 @@ def _pmt_to_int(val):
 
 
 def _pmt_to_dict(msg):
+    if hasattr(pmt, "is_pair") and pmt.is_pair(msg) and pmt.is_symbol(pmt.car(msg)):
+        val = pmt.cdr(msg)
+        return {pmt.symbol_to_string(pmt.car(msg)): pmt.to_python(val) if hasattr(pmt, "to_python") else val}
     if not pmt.is_dict(msg):
-        raise ValueError("command message must be a PMT dict")
+        raise ValueError("command message must be a PMT dict or (key . value) pair")
     if hasattr(pmt, "to_python"):
         try:
             py = pmt.to_python(msg)

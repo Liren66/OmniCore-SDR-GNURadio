@@ -12,7 +12,32 @@
 
 - **免编译 `pip` 即装即用**：纯 Python + `ctypes`，不链接 `libgnuradio-runtime`，不会因 GNU Radio 小版本或 Boost 升级而需要重新编译，特别适合 Windows（radioconda）与多环境部署。
 - **单板自动合并配置**：在同一流图中同时使用 `OmniCore Source` 和 `OmniCore Sink` 且指向同一序列号（或均留空）时，自动合并 `rx_mask`、`tx_mask` 并共用一个 USB 设备句柄，无需在设备参数中手动预设掩码。
-- **原生覆盖 OCH 高级特性**：支持 `tx_time` / `tx_sob` / `tx_eob` 硬件定时突发发射、定时/定长接收、标准 PMT `command` 消息端口、10 MHz 参考/外部 LO/DC-IQ 校正控制、**硬件快速跳频**（`hop_prepare`/`hop_arm`/`hop_set_timing`/`hop_stop`）与 **多板同步**（`multi_sync`）。
+- **原生覆盖 OCH 高级特性**：支持 `tx_time` / `tx_sob` / `tx_eob` 硬件定时突发发射、定时/定长接收、标准 PMT `command` 消息端口（兼容 dict 与 `(key . value)` pair）、10 MHz 参考/外部 LO/DC-IQ 校正控制、**硬件快速跳频**（`hop_prepare`/`hop_arm`/`hop_set_timing`/`hop_stop`）与 **多板同步**（`multi_sync`）。
+
+---
+
+## 实机运行效果
+
+以下截图均在实机 **OmniCoreSDR**（`5.0 Gbit/s` USB 3.0）+ **OmniCore Host 1.0.2** + **Ubuntu 24.04 / GNU Radio 3.10.9.2** 环境下直接运行 `examples/` 中对应的 `.grc` 流图实时截取：
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/images/live-dual-rx-fm.png" alt="双通道 20 MS/s 同步接收 FM 广播频段实测频谱与基带波形"></td>
+<td width="50%" valign="top"><img src="docs/images/live-wideband-24g.png" alt="2.4 GHz ISM 40 MS/s 宽带实时频谱、瀑布图与 PMT 消息端口调参"></td>
+</tr>
+<tr>
+<td align="center"><sub><code>examples/rx_dual_channel.grc</code>：2R 双通道 20 MS/s 同步接收 88–108 MHz FM 频段</sub></td>
+<td align="center"><sub><code>examples/rx_wideband_24g.grc</code>：40 MS/s 2.4 GHz 宽带频谱/瀑布图 + PMT <code>command</code> 调参</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/images/live-fm-receiver.png" alt="WBFM 调频广播接收与 48 kHz 音频解调实测波形"></td>
+<td width="50%" valign="top"><img src="docs/images/grc-editor-duplex.png" alt="GNU Radio Companion 3.10.9.2 中的 OmniCore Source 与 Sink 全双工流图"></td>
+</tr>
+<tr>
+<td align="center"><sub><code>examples/fm_receiver.grc</code>：2.5 MS/s WBFM 调频广播接收与 48 kHz 实测解调波形</sub></td>
+<td align="center"><sub><code>examples/duplex_loopback.grc</code>：GRC 3.10 中的全双工收发模块与 <code>command</code> 端口</sub></td>
+</tr>
+</table>
 
 ---
 
@@ -38,7 +63,7 @@
 <details>
 <summary><b>Windows x64（安装向导 + libusbK 驱动）</b></summary>
 
-1. 运行 `OmniCoreHost-<版本>-win64-setup.exe`（默认安装至 `C:\Program Files\OmniCore Host` 并加入 `PATH`）。
+1. 运行 `OmniCoreHost-1.0.2-win64-setup.exe`（默认安装至 `C:\Program Files\OmniCore Host` 并加入 `PATH`）。
 2. 在普通或管理员终端确认驱动与设备识别：
 
 ```console
@@ -82,41 +107,67 @@ och find
 
 ### 第二步：在 GNU Radio 的 Python 环境中安装 `omnicore-gr`
 
-> **重要**：必须在**运行 GNU Radio 的同一个 Python 环境**中安装本包。Windows 下请打开 **radioconda Prompt**；Linux / macOS 下使用安装有 `gnuradio` 的终端环境。
+> **重要**：必须在**运行 GNU Radio 的同一个 Python 环境**中安装本包。
 
-#### 方式 A：直接安装 Release 预编译包（推荐）
+#### 方式 A：Windows（radioconda Prompt）或通用环境在线安装
 
-从 [Releases](https://github.com/Liren66/OmniCore-SDR-GNURadio/releases) 下载 `omnicore_gr-0.3.0-py3-none-any.whl` 后执行：
+从 [Releases](https://github.com/Liren66/OmniCore-SDR-GNURadio/releases) 直接通过 `pip` 联网安装预编译 wheel：
 
 ```console
 python -c "from gnuradio import gr; print(gr.version())"
-python -m pip install --no-deps omnicore_gr-0.3.0-py3-none-any.whl
+python -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.0/omnicore_gr-0.3.0-py3-none-any.whl
 ```
 
-#### 方式 B：从源码安装
+#### 方式 B：Ubuntu 24.04 / Debian 12+（处理 PEP 668 系统 Python 保护）
 
-```console
+Ubuntu 24.04 使用 `python3` 并启用了 PEP 668（直接 `pip install` 会提示 `externally-managed-environment`）。`--user --break-system-packages --no-deps` 仅将纯 Python 包写入当前用户的 `~/.local/`，不会修改或覆盖任何 `apt` 系统包：
+
+```bash
+python3 -m pip install --user --break-system-packages --no-deps \
+  https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.0/omnicore_gr-0.3.0-py3-none-any.whl
+```
+
+若偏好使用虚拟环境，创建时**必须**携带 `--system-site-packages` 以继承 `apt` 安装的 `gnuradio`：
+
+```bash
+python3 -m venv --system-site-packages ~/omnicore-gr-venv
+~/omnicore-gr-venv/bin/pip install --no-deps \
+  https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.0/omnicore_gr-0.3.0-py3-none-any.whl
+```
+
+#### 方式 C：从源码克隆安装
+
+```bash
 git clone https://github.com/Liren66/OmniCore-SDR-GNURadio.git
 cd OmniCore-SDR-GNURadio
+# Windows (radioconda):
 python -m pip install --no-build-isolation --no-deps .
+# Ubuntu 24.04:
+python3 -m pip install --user --break-system-packages --no-build-isolation --no-deps .
 ```
 
-### 第三步：运行首次接收示例
+安装后可用一行命令验证 `gnuradio` 与 OCH 共享库是否均正确加载：
 
-使用自带启动器打开频谱示例（启动器仅对本次进程追加块路径）：
-
-```console
-omnicore-grc examples/rx_spectrum.grc
+```bash
+python3 -c "from gnuradio import gr; import omnicore_gr; print(gr.version(), omnicore_gr._och.api().version_str, omnicore_gr._och.library_path())"
 ```
 
-已安装包时也可以运行 `python -m omnicore_gr.launcher examples/rx_spectrum.grc`。在 GNU Radio Companion（GRC）中点击 **Execute**（▶），默认以 `4 MS/s` 从 `RX1` 接收并显示 `100 MHz` 中心频谱（可将中心频率改为当地已知信号频点验证）。
+### 第三步：启动 GRC 或运行例程
 
-#### 可选：永久注册到 `GRC_BLOCKS_PATH`
+如果源码目录在本地，可以直接用自带启动器打开示例流图（启动器仅对本次进程追加 `GRC_BLOCKS_PATH`）：
 
-如果你希望直接从桌面快捷方式、原有 `gnuradio-companion` 命令或 `grcc` 使用 `[OmniCore SDR]` 分类下的模块，打印块目录并添加到用户环境变量 `GRC_BLOCKS_PATH`，重启 GRC 即可：
+```bash
+python3 -m omnicore_gr.launcher examples/rx_dual_channel.grc
+# 或（若 ~/.local/bin 已在 PATH 中）
+omnicore-grc examples/rx_dual_channel.grc
+```
 
-```console
-python -c "import omnicore_gr; from pathlib import Path; print(Path(omnicore_gr.__file__).parent / 'grc')"
+#### 推荐：永久注册块路径到 `GRC_BLOCKS_PATH`
+
+把以下命令打印的 `grc` 目录写入用户环境变量 `GRC_BLOCKS_PATH` 后，即可直接从桌面快捷方式、`gnuradio-companion` 或 `grcc` 使用 `[OmniCore SDR]` 分类下的模块：
+
+```bash
+python3 -c "import omnicore_gr; from pathlib import Path; print(Path(omnicore_gr.__file__).parent / 'grc')"
 ```
 
 - **Windows（PowerShell）**：
@@ -129,13 +180,39 @@ python -c "import omnicore_gr; from pathlib import Path; print(Path(omnicore_gr.
   export GRC_BLOCKS_PATH="$(python3 -c 'import omnicore_gr; from pathlib import Path; print(Path(omnicore_gr.__file__).parent / "grc")'):${GRC_BLOCKS_PATH}"
   ```
 
+> 说明：若此前存在 `~/.grc_gnuradio/omnicore_*.block.yml`（例如指向旧版本软链或复制文件），新安装后请确认它们指向当前 Python 环境下的 `omnicore_gr/grc/`，或直接删除旧副本改用 `GRC_BLOCKS_PATH`。
+
 ### 动态库自动查找规则
 
 `omnicore_gr` 会按以下顺序自动定位 OCH 共享库，通常无需手工配置：
 
 1. 若设置环境变量 `OMNICORE_LIBRARY`，直接加载该绝对路径。
 2. **Windows**：依次搜索 `PATH` 中 `och.exe` 所在目录和 `C:\Program Files\OmniCore Host\bin\omnicore.dll`，并调用 `os.add_dll_directory()` 注册目录以确保同目录下的 `libusbK.dll` 正常加载。
-3. **Linux / macOS**：解析 `och` 命令软链（如 `/usr/local/bin/och` → `/opt/omnicore/<版本>/bin/och`）定位同目录前缀下的 `lib/libomnicore.so.1`（Linux）或 `lib/libomnicore.1.dylib`（macOS），随后扫描 `/opt/omnicore/*/lib/`、`/opt/homebrew/lib`、`/usr/local/lib` 与动态链接器默认路径。
+3. **Linux / macOS**：解析 `och` 命令软链（如 `/usr/local/bin/och` → `/opt/omnicore/1.0.2/bin/och`）定位同前缀下的 `lib/libomnicore.so.1`（Linux）或 `lib/libomnicore.1.dylib`（macOS），随后扫描 `/opt/omnicore/*/lib/`、`/opt/homebrew/lib`、`/usr/local/lib` 与动态链接器默认路径。
+
+---
+
+## 内置 GRC 与 Python 例程一览
+
+工程的 `examples/` 目录提供 6 个可直接用 `grcc` 编译或在 GRC 中打开运行的 `.grc` 流图，以及 2 个命令行校验脚本：
+
+| 文件 | 通道 / 采样率 | 功能与演示要点 |
+| --- | --- | --- |
+| [rx_spectrum.grc](examples/rx_spectrum.grc) | 1R / 4 MS/s | 入门单通道 RX1 频谱 + 瀑布图，带中心频率（70 MHz–6 GHz）、手动增益与 AGC 模式切换控件 |
+| [rx_dual_channel.grc](examples/rx_dual_channel.grc) | 2R / 20 MS/s | 双通道 RX1+RX2 同步接收（默认 98 MHz FM 频段），同屏叠加频谱与双路时域基带波形 |
+| [fm_receiver.grc](examples/fm_receiver.grc) | 1R / 2.5 MS/s | 实用 WBFM 调频广播接收机（默认 101.7 MHz）：低通抽取 → WBFM 鉴频 → 重采样 48 kHz 音频输出与波形显示 |
+| [rx_wideband_24g.grc](examples/rx_wideband_24g.grc) | 1R / 40 MS/s | 2.4 GHz ISM 宽带实时频谱 + 瀑布图，演示通过 `QT GUI Message Edit Box` 向 `command` 端口发 PMT 消息动态改频/改增益 |
+| [duplex_loopback.grc](examples/duplex_loopback.grc) | 1T1R / 4 MS/s | 同板全双工示例（1 GHz，TX 发射 250 kHz 单音，RX 观测回环频谱）；**默认 TX 衰减 89.75 dB，请在接好 30+ dB 衰减器回环后再调低衰减** |
+| [tx_tone.grc](examples/tx_tone.grc) | 1T / 4 MS/s | 无界面有限长发射例程（TX1 发射 1 秒 100 kHz 测试音，默认 LO 1 GHz、衰减 89.75 dB） |
+| [rx_check.py](examples/rx_check.py) | 1R/2R / 4 MS/s | 接板验收脚本：核验有限样点数、数值有限性及双路首样点硬件时间戳一致性 |
+| [file_stream_check.py](examples/file_stream_check.py) | 2R(+2T) / 61.44 MS/s | Linux NVMe 满速双通道连续录盘与可选 `--tx` 回放基准脚本，打印 fsync 吞吐、时间戳连续性与溢出统计 |
+
+在命令行批量编译检查所有 `.grc` 例程：
+
+```bash
+GRC_BLOCKS_PATH=$(python3 -c "import omnicore_gr; from pathlib import Path; print(Path(omnicore_gr.__file__).parent / 'grc')") \
+  grcc -o /tmp/grc_out examples/*.grc
+```
 
 ---
 
@@ -155,14 +232,14 @@ python -c "import omnicore_gr; from pathlib import Path; print(Path(omnicore_gr.
 | `bandwidth` | 整数（Hz） | `3000000` | 模拟射频带宽，`200 kHz .. 56 MHz`（支持运行中更新） |
 | `agc` | `0` / `1` / `2` / `3` | `2` | 增益模式：Manual(0)、Fast(1)、Slow(2)、Hybrid(3) |
 | `gain1` / `gain2` | 整数（dB） | `30` | 手动增益（`-3 .. 76`，按当前 LO 频段自动限幅，见下表） |
-| `dc_correction` *(高级)* | `default` / `on` / `off` | `'default'` | AD9361 RX DC 跟踪校正开关 |
-| `iq_correction` *(高级)* | `default` / `on` / `off` | `'default'` | AD9361 RX 正交 IQ 跟踪校正开关 |
-| `lo_source` *(高级)* | `internal` / `external` | `'internal'` | RX LO 来源（外部输入需为 2× RF 频率，支持 70 MHz..4 GHz） |
-| `reference_source` *(高级)* | `internal` / `external` | `'internal'` | 10 MHz 参考时钟源（J3） |
-| `time_source` *(高级)* | `none`/`external`/`internal`/`sync` | `'none'` | 硬件时间基准 PPS 源 |
+| `dc_correction` *(高级)* | `'default'` / `'on'` / `'off'` | `'default'` | AD9361 RX DC 跟踪校正开关 |
+| `iq_correction` *(高级)* | `'default'` / `'on'` / `'off'` | `'default'` | AD9361 RX 正交 IQ 跟踪校正开关 |
+| `lo_source` *(高级)* | `'internal'` / `'external'` | `'internal'` | RX LO 来源（外部输入需为 2× RF 频率，支持 70 MHz..4 GHz） |
+| `reference_source` *(高级)* | `'internal'` / `'external'` | `'internal'` | 10 MHz 参考时钟源（J3） |
+| `time_source` *(高级)* | `'none'`/`'external'`/`'internal'`/`'sync'` | `'none'` | 硬件时间基准 PPS 源 |
 | `transfer_bytes` / `usb_queue_depth` / `host_buffer_bytes` *(高级)* | 整数（`0`=默认） | `0` | 覆盖底层 OCH USB 传输块大小（16384 倍数）、队列深度（2..128）与环形缓冲 |
 
-- **端口**：可选输入消息端口 `command`（PMT dict）；1 或 2 路 `complex64` 输出（双通道时端口 0 = RX1，端口 1 = RX2；仅选通道 2 时端口 0 = RX2）。
+- **端口**：可选输入消息端口 `command`（PMT dict 或 `(key . value)` pair）；1 或 2 路 `complex64` 输出（双通道时端口 0 = RX1，端口 1 = RX2；仅选通道 2 时端口 0 = RX2）。
 
 ### 2. `OmniCore Sink`（发射）
 
@@ -174,7 +251,7 @@ python -c "import omnicore_gr; from pathlib import Path; print(Path(omnicore_gr.
 | `attenuation1` / `attenuation2` | 实数（dB） | `60` | 发射衰减，`0 .. 89.75 dB`（`0.25 dB` 步进自动量化） |
 | `lo_source` / `reference_source` / `time_source` / USB 参数 *(高级)* | 同上 | `'internal'` / `'none'` / `0` | TX LO 源、参考源、时间源与 USB 队列参数 |
 
-- **端口**：1 或 2 路 `complex64` 输入（满量程为 `±1.0`）；可选输入消息端口 `command`（PMT dict）。
+- **端口**：1 或 2 路 `complex64` 输入（满量程为 `±1.0`）；可选输入消息端口 `command`（PMT dict 或 `(key . value)` pair）。
 
 ---
 
@@ -191,7 +268,7 @@ from omnicore_gr import Source, Sink
 
 tb = gr.top_block()
 rx = Source(mask=1, frequency=2_450_000_000, sample_rate=10_000_000, agc=0, gain1=40, graph=tb)
-tx = Sink(mask=1, frequency=2_450_000_000, sample_rate=10_000_000, attenuation1=50.0, graph=tb)
+tx = Sink(mask=1, frequency=2_450_000_000, sample_rate=10_000_000, attenuation1=89.75, graph=tb)
 
 tone = analog.sig_source_c(10_000_000, analog.GR_COS_WAVE, 1_000_000, 0.25)
 rx_sink = blocks.null_sink(gr.sizeof_gr_complex)
@@ -217,7 +294,6 @@ from gnuradio import blocks, gr
 from omnicore_gr import Source
 
 tb = gr.top_block()
-# 先读取当前板卡时间，在 0.5 秒后的精确硬件样点时刻开始采集 1,000,000 个样点后自动结束
 src = Source(mask=1, sample_rate=10_000_000, time_source="internal", num_samples=1_000_000, graph=tb)
 src.device.open()
 now_ticks = src.device.get_time()["now"]
@@ -252,14 +328,14 @@ tags = [
     gr.tag_utils.python_to_tag((4095, pmt.intern("tx_eob"), pmt.PMT_T)),
 ]
 src = blocks.vector_source_c(samples.tolist(), repeat=False, tags=tags)
-tx = Sink(mask=1, sample_rate=10_000_000, attenuation1=60.0, time_source="internal", graph=tb)
+tx = Sink(mask=1, sample_rate=10_000_000, attenuation1=89.75, time_source="internal", graph=tb)
 tb.connect(src, tx)
 tb.run()
 ```
 
 ### 4. 运行中通过 `command` PMT 消息端口调参
 
-向 `Source` 或 `Sink` 的 `command` 端口发送 PMT 字典（如 `pmt.to_pmt({"freq": 2.4e9, "gain1": 35})`）：
+向 `Source` 或 `Sink` 的 `command` 端口发送 PMT 字典（`pmt.to_pmt({"freq": 2.4e9, "gain1": 35})`）或单个键值对（`pmt.cons(pmt.intern("freq"), pmt.from_double(2.4e9))`，可直接连接 GRC 的 `QT GUI Message Edit Box`）：
 
 - 通用字段：`freq` / `frequency`、`rate` / `sample_rate`、`bandwidth` / `bw`、`hop_timing`（`{"dwell_us": 100.0, "guard_us": 20.0}`）、`hop_stop`（真值）。
 - `Source` 专用：`agc`、`gain`（同时设置两路）、`gain1`、`gain2`。
@@ -315,30 +391,30 @@ print(results)
 
 ---
 
-## 验证与性能测试
+## 验证与实测记录
 
-### 1. 无硬件测试
+### 1. 无硬件 / 调度器回归测试
 
 ```console
-# 仅需 Python + NumPy（不依赖 GNU Radio），含实库 ABI 结构体大小校验（若本机已安装 OCH）
-python -m unittest discover -v -s tests -p "test_och_abi.py"
+# 仅需 Python + NumPy（含实库 ABI 结构体大小校验）
+python3 -m unittest discover -v -s tests -p "test_och_abi.py"
 
-# 在已安装 GNU Radio 3.10 的环境中运行完整调度器回归测试
-python -m unittest discover -v -s tests
+# 在安装 GNU Radio 3.9/3.10 的环境中运行全部 16 项回归测试
+python3 -m unittest discover -v -s tests
 ```
 
 ### 2. 接板实机校验
 
 ```console
-# 双通道 RX 检查（核验样点数、有限值与双路首样点硬件时间戳一致）
-python examples/rx_check.py --mask 3 --samples 65536
-
-# Linux 双通道 NVMe 61.44 MS/s 连续录盘基准（加 --tx 可进行实际回放测试，默认衰减 89.75 dB）
-python examples/file_stream_check.py /path/to/nvme_dir --format cf32
+python3 examples/rx_check.py --mask 3 --samples 65536
+python3 examples/file_stream_check.py /path/to/nvme_dir --format cf32
 ```
 
-- `examples/tx_tone.grc` 默认从 TX1 发射 1 秒 100 kHz 基带音（LO 1 GHz，衰减 89.75 dB），做射频台架测试时请先接负载或衰减器。
-- 若在双路 61.44 MS/s 极限速率下出现 UHSIF 采样边缘误差，可先在终端运行 OCH 1.0.1+ 自带的 `och uhsif-train` 进行自动时序校准。
+- **实机验证环境**：Ubuntu 24.04 x86_64、GNU Radio `3.10.9.2`、Python `3.12.3`、OmniCore Host `1.0.2`、板卡 `OmniCore68AA950A`（USB 3.0 `5.0 Gbit/s`，固件 `SDK_CMD_1.3_20261202_HOP` / `CH32H417_IP 1.3`）：
+  - `tests/` 全量 16 项回归测试全部通过；
+  - 全部 6 个 `.grc` 例程通过 `grcc` 编译；
+  - 双路 `4 MS/s` 接收（65,536 样点/路，双路时间戳对齐且 `host_dropped_samples=0`、`device_overflows=0`）、双路 `20 MS/s` FM 频段实时频谱、单路 `2.5 MS/s` WBFM 广播解调与单路 `40 MS/s` 2.4 GHz 宽带瀑布图均已实机运行验证。
+- 若在双路 `61.44 MS/s` 极限速率下出现 UHSIF 采样边缘误差，可先在终端运行 OCH 1.0.1+ 自带的 `och uhsif-train` 进行自动时序校准。
 
 ---
 
@@ -346,6 +422,7 @@ python examples/file_stream_check.py /path/to/nvme_dir --format cf32
 
 | 现象 | 排查与处理 |
 | --- | --- |
+| Ubuntu 24.04 报错 `externally-managed-environment` | 使用 `python3 -m pip install --user --break-system-packages --no-deps ...` 或带 `--system-site-packages` 的 venv |
 | `Cannot load omnicore.dll / libomnicore.so.1` | 确认已安装 64 位 OCH，且 `och` 在 `PATH` 中；非标准路径可设置环境变量 `OMNICORE_LIBRARY` 指向共享库绝对路径 |
 | `Expected 64-bit OmniCore Host >= 0.7.0` | 运行的 Python 不是 64 位，或系统加载了旧版 0.6.x OCH 动态库 |
 | GRC 找不到 OmniCore Source / Sink | 使用 `omnicore-grc` 启动，或将 `omnicore_gr/grc` 路径加入用户环境变量 `GRC_BLOCKS_PATH` |

@@ -1,0 +1,108 @@
+options:
+  parameters:
+    id: omnicore_rx_wideband_24g
+    title: OmniCore 2.4 GHz ISM Wideband Monitor (40 MS/s)
+    generate_options: qt_gui
+    output_language: python
+  states:
+    coordinate: [8, 8]
+    state: enabled
+
+blocks:
+- name: samp_rate
+  id: variable
+  parameters:
+    value: '40000000'
+  states:
+    coordinate: [200, 8]
+    state: enabled
+- name: center_freq
+  id: variable
+  parameters:
+    value: '2440000000'
+  states:
+    coordinate: [312, 8]
+    state: enabled
+- name: qtgui_edit_box_msg_freq
+  id: qtgui_edit_box_msg
+  parameters:
+    gui_hint: '0,0,1,1'
+    is_pair: 'True'
+    is_static: 'True'
+    key: '"freq"'
+    label: Set Frequency via PMT Command (Hz)
+    type: double
+    value: '2440000000'
+  states:
+    coordinate: [88, 132]
+    state: enabled
+- name: qtgui_edit_box_msg_gain
+  id: qtgui_edit_box_msg
+  parameters:
+    gui_hint: '0,1,1,1'
+    is_pair: 'True'
+    is_static: 'True'
+    key: '"gain1"'
+    label: Set Manual Gain1 via PMT Command (dB)
+    type: int
+    value: '40'
+  states:
+    coordinate: [88, 284]
+    state: enabled
+- name: omnicore_source_0
+  id: omnicore_source
+  parameters:
+    agc: '2'
+    bandwidth: '40000000'
+    frequency: center_freq
+    gain1: '40'
+    gain2: '40'
+    iq_bits: '12'
+    mask: '1'
+    sample_rate: samp_rate
+    serial: "''"
+  states:
+    coordinate: [424, 180]
+    state: enabled
+- name: qtgui_freq_sink_x_0
+  id: qtgui_freq_sink_x
+  parameters:
+    autoscale: 'False'
+    average: '0.2'
+    bw: samp_rate
+    fc: center_freq
+    fftsize: '4096'
+    grid: 'True'
+    gui_hint: '1,0,1,2'
+    name: '"2.4 GHz ISM Spectrum (40 MS/s)"'
+    nconnections: '1'
+    type: complex
+    ymax: '0'
+    ymin: '-105'
+  states:
+    coordinate: [760, 148]
+    state: enabled
+- name: qtgui_waterfall_sink_x_0
+  id: qtgui_waterfall_sink_x
+  parameters:
+    bw: samp_rate
+    fc: center_freq
+    fftsize: '2048'
+    gui_hint: '2,0,1,2'
+    int_max: '-15'
+    int_min: '-100'
+    name: '"2.4 GHz ISM Waterfall (40 MS/s)"'
+    nconnections: '1'
+    type: complex
+  states:
+    coordinate: [760, 292]
+    state: enabled
+
+connections:
+- [qtgui_edit_box_msg_freq, msg, omnicore_source_0, command]
+- [qtgui_edit_box_msg_gain, msg, omnicore_source_0, command]
+- [omnicore_source_0, '0', qtgui_freq_sink_x_0, '0']
+- [omnicore_source_0, '0', qtgui_waterfall_sink_x_0, '0']
+
+metadata:
+  file_format: 1

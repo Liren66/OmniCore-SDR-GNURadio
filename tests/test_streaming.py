@@ -95,9 +95,9 @@ class LoopbackAPI:
 
     def send_burst(self, stream, data, frames, md, accepted, timeout):
         self.sends += 1
-        if self.sends in (1, 4):
-            return _och.TIMEOUT
         flags = md._obj.flags
+        if not (flags & _och.TX_END_OF_BURST) and self.sends in (1, 4):
+            return _och.TIMEOUT
         if flags & _och.TX_END_OF_BURST:
             n = frames
             self.eob_count += 1

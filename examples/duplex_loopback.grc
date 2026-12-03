@@ -1,0 +1,115 @@
+options:
+  parameters:
+    id: omnicore_duplex_loopback
+    title: OmniCore Full-Duplex RF Loopback (TX1 -> RX1)
+    generate_options: qt_gui
+    output_language: python
+  states:
+    coordinate: [8, 8]
+    state: enabled
+
+blocks:
+- name: samp_rate
+  id: variable
+  parameters:
+    value: '4000000'
+  states:
+    coordinate: [200, 8]
+    state: enabled
+- name: center_freq
+  id: variable
+  parameters:
+    value: '1000000000'
+  states:
+    coordinate: [312, 8]
+    state: enabled
+- name: tx_atten
+  id: variable_qtgui_range
+  parameters:
+    label: TX1 Attenuation (dB, higher = lower power)
+    min_len: '200'
+    orient: QtCore.Qt.Horizontal
+    rangeType: float
+    start: '20.0'
+    step: '0.25'
+    stop: '89.75'
+    value: '89.75'
+    widget: counter_slider
+    gui_hint: '0,0,1,2'
+  states:
+    coordinate: [440, 8]
+    state: enabled
+- name: note_0
+  id: note
+  parameters:
+    alias: ''
+    comment: 'Connect TX1 to RX1 through an external 30+ dB attenuator before lowering TX1 Attenuation.'
+    note: RF Safety Reminder
+  states:
+    coordinate: [648, 8]
+    state: enabled
+- name: analog_sig_source_x_0
+  id: analog_sig_source_x
+  parameters:
+    amp: '0.2'
+    freq: '250000'
+    samp_rate: samp_rate
+    type: complex
+    waveform: analog.GR_COS_WAVE
+  states:
+    coordinate: [616, 176]
+    state: enabled
+- name: omnicore_sink_0
+  id: omnicore_sink
+  parameters:
+    attenuation1: tx_atten
+    attenuation2: '89.75'
+    bandwidth: '3000000'
+    frequency: center_freq
+    iq_bits: '12'
+    mask: '1'
+    sample_rate: samp_rate
+    serial: "''"
+  states:
+    coordinate: [896, 144]
+    state: enabled
+- name: omnicore_source_0
+  id: omnicore_source
+  parameters:
+    agc: '0'
+    bandwidth: '3000000'
+    frequency: center_freq
+    gain1: '30'
+    gain2: '30'
+    iq_bits: '12'
+    mask: '1'
+    sample_rate: samp_rate
+    serial: "''"
+  states:
+    coordinate: [80, 144]
+    state: enabled
+- name: qtgui_freq_sink_x_0
+  id: qtgui_freq_sink_x
+  parameters:
+    autoscale: 'False'
+    average: '0.2'
+    bw: samp_rate
+    fc: center_freq
+    fftsize: '2048'
+    grid: 'True'
+    gui_hint: '1,0,1,2'
+    name: '"RX1 Loopback Spectrum"'
+    nconnections: '1'
+    type: complex
+    ymax: '0'
+    ymin: '-110'
+  states:
+    coordinate: [360, 176]
+    state: enabled
+
+connections:
+- [analog_sig_source_x_0, '0', omnicore_sink_0, '0']
+- [omnicore_source_0, '0', qtgui_freq_sink_x_0, '0']
+
+metadata:
+  file_format: 1

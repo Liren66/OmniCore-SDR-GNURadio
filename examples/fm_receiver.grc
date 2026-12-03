@@ -1,0 +1,164 @@
+options:
+  parameters:
+    id: omnicore_fm_receiver
+    title: OmniCore WBFM Broadcast Receiver
+    generate_options: qt_gui
+    output_language: python
+  states:
+    coordinate: [8, 8]
+    state: enabled
+
+blocks:
+- name: samp_rate
+  id: variable
+  parameters:
+    value: '2500000'
+  states:
+    coordinate: [200, 8]
+    state: enabled
+- name: fm_freq
+  id: variable_qtgui_range
+  parameters:
+    label: FM Station Frequency (Hz)
+    min_len: '200'
+    orient: QtCore.Qt.Horizontal
+    rangeType: float
+    start: '87500000'
+    step: '100000'
+    stop: '108000000'
+    value: '101700000'
+    widget: counter_slider
+    gui_hint: '0,0,1,1'
+  states:
+    coordinate: [312, 8]
+    state: enabled
+- name: volume
+  id: variable_qtgui_range
+  parameters:
+    label: Audio Gain
+    min_len: '200'
+    orient: QtCore.Qt.Horizontal
+    rangeType: float
+    start: '0.0'
+    step: '0.05'
+    stop: '2.0'
+    value: '0.5'
+    widget: counter_slider
+    gui_hint: '0,1,1,1'
+  states:
+    coordinate: [496, 8]
+    state: enabled
+- name: omnicore_source_0
+  id: omnicore_source
+  parameters:
+    agc: '2'
+    bandwidth: '2000000'
+    frequency: int(fm_freq)
+    gain1: '35'
+    gain2: '35'
+    iq_bits: '12'
+    mask: '1'
+    sample_rate: samp_rate
+    serial: "''"
+  states:
+    coordinate: [64, 180]
+    state: enabled
+- name: low_pass_filter_0
+  id: low_pass_filter
+  parameters:
+    beta: '6.76'
+    cutoff_freq: '100000'
+    decim: '10'
+    gain: '1'
+    interp: '1'
+    samp_rate: samp_rate
+    type: fir_filter_ccf
+    width: '30000'
+    win: window.WIN_HAMMING
+  states:
+    coordinate: [344, 172]
+    state: enabled
+- name: analog_wfm_rcv_0
+  id: analog_wfm_rcv
+  parameters:
+    audio_decimation: '5'
+    quad_rate: '250000'
+  states:
+    coordinate: [552, 204]
+    state: enabled
+- name: rational_resampler_xxx_0
+  id: rational_resampler_xxx
+  parameters:
+    decim: '50'
+    fbw: '0'
+    interp: '48'
+    taps: '[]'
+    type: fff
+  states:
+    coordinate: [760, 192]
+    state: enabled
+- name: blocks_multiply_const_vxx_0
+  id: blocks_multiply_const_vxx
+  parameters:
+    const: volume
+    type: float
+    vlen: '1'
+  states:
+    coordinate: [960, 212]
+    state: enabled
+- name: audio_sink_0
+  id: audio_sink
+  parameters:
+    device_name: ''
+    num_inputs: '1'
+    ok_to_block: 'True'
+    samp_rate: '48000'
+  states:
+    coordinate: [1136, 212]
+    state: enabled
+- name: qtgui_freq_sink_x_0
+  id: qtgui_freq_sink_x
+  parameters:
+    autoscale: 'False'
+    average: '0.2'
+    bw: samp_rate
+    fc: fm_freq
+    fftsize: '2048'
+    grid: 'True'
+    gui_hint: '1,0,1,2'
+    name: '"RF Spectrum (2.5 MS/s)"'
+    nconnections: '1'
+    type: complex
+    ymax: '0'
+    ymin: '-105'
+  states:
+    coordinate: [344, 348]
+    state: enabled
+- name: qtgui_time_sink_x_0
+  id: qtgui_time_sink_x
+  parameters:
+    autoscale: 'False'
+    grid: 'True'
+    gui_hint: '2,0,1,2'
+    name: '"Demodulated FM Audio (48 kHz)"'
+    nconnections: '1'
+    size: '2048'
+    srate: '48000'
+    type: float
+    ymax: '1.0'
+    ymin: '-1.0'
+  states:
+    coordinate: [1112, 332]
+    state: enabled
+
+connections:
+- [omnicore_source_0, '0', low_pass_filter_0, '0']
+- [omnicore_source_0, '0', qtgui_freq_sink_x_0, '0']
+- [low_pass_filter_0, '0', analog_wfm_rcv_0, '0']
+- [analog_wfm_rcv_0, '0', rational_resampler_xxx_0, '0']
+- [rational_resampler_xxx_0, '0', blocks_multiply_const_vxx_0, '0']
+- [blocks_multiply_const_vxx_0, '0', audio_sink_0, '0']
+- [blocks_multiply_const_vxx_0, '0', qtgui_time_sink_x_0, '0']
+
+metadata:
+  file_format: 1

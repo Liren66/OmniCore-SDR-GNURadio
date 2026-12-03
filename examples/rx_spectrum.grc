@@ -1,28 +1,123 @@
 options:
   parameters:
     id: omnicore_rx_spectrum
-    title: OmniCore USB RX Spectrum
+    title: OmniCore USB RX Spectrum & Waterfall
     generate_options: qt_gui
     output_language: python
-  states: {coordinate: [8, 8], state: enabled}
+  states:
+    coordinate: [8, 8]
+    state: enabled
+
 blocks:
 - name: samp_rate
   id: variable
-  parameters: {value: '4000000'}
-  states: {coordinate: [216, 8], state: enabled}
+  parameters:
+    value: '4000000'
+  states:
+    coordinate: [200, 8]
+    state: enabled
 - name: center_freq
-  id: variable
-  parameters: {value: '100000000'}
-  states: {coordinate: [360, 8], state: enabled}
+  id: variable_qtgui_range
+  parameters:
+    label: Center Frequency (Hz)
+    min_len: '200'
+    orient: QtCore.Qt.Horizontal
+    rangeType: float
+    start: '70000000'
+    step: '100000'
+    stop: '6000000000'
+    value: '100000000'
+    widget: counter_slider
+    gui_hint: '0,0,1,2'
+  states:
+    coordinate: [312, 8]
+    state: enabled
+- name: rx_gain
+  id: variable_qtgui_range
+  parameters:
+    label: Manual RX1 Gain (dB)
+    min_len: '200'
+    orient: QtCore.Qt.Horizontal
+    rangeType: int
+    start: '-3'
+    step: '1'
+    stop: '73'
+    value: '35'
+    widget: counter_slider
+    gui_hint: '1,0,1,1'
+  states:
+    coordinate: [480, 8]
+    state: enabled
+- name: agc_mode
+  id: variable_qtgui_chooser
+  parameters:
+    label: Gain Mode
+    labels: '["Manual", "Fast Attack", "Slow Attack", "Hybrid"]'
+    num_opts: '0'
+    option0: '0'
+    option1: '1'
+    option2: '2'
+    option3: '3'
+    options: '[0, 1, 2, 3]'
+    orient: Qt.QHBoxLayout
+    value: '2'
+    widget: combo_box
+    gui_hint: '1,1,1,1'
+  states:
+    coordinate: [648, 8]
+    state: enabled
 - name: omnicore_source_0
   id: omnicore_source
-  parameters: {sample_rate: samp_rate, frequency: center_freq, bandwidth: '3000000', mask: '1'}
-  states: {coordinate: [230, 132], state: enabled}
+  parameters:
+    agc: agc_mode
+    bandwidth: '3000000'
+    frequency: int(center_freq)
+    gain1: rx_gain
+    gain2: '30'
+    iq_bits: '12'
+    mask: '1'
+    sample_rate: samp_rate
+    serial: "''"
+  states:
+    coordinate: [160, 180]
+    state: enabled
 - name: qtgui_freq_sink_x_0
   id: qtgui_freq_sink_x
-  parameters: {type: complex, fc: center_freq, bw: samp_rate, name: '"RX1"', average: '0.2'}
-  states: {coordinate: [550, 132], state: enabled}
+  parameters:
+    autoscale: 'False'
+    average: '0.2'
+    bw: samp_rate
+    fc: center_freq
+    fftsize: '2048'
+    grid: 'True'
+    gui_hint: '2,0,1,2'
+    name: '"RX1 Spectrum"'
+    nconnections: '1'
+    type: complex
+    ymax: '0'
+    ymin: '-110'
+  states:
+    coordinate: [520, 148]
+    state: enabled
+- name: qtgui_waterfall_sink_x_0
+  id: qtgui_waterfall_sink_x
+  parameters:
+    bw: samp_rate
+    fc: center_freq
+    fftsize: '2048'
+    gui_hint: '3,0,1,2'
+    int_max: '-10'
+    int_min: '-100'
+    name: '"RX1 Waterfall"'
+    nconnections: '1'
+    type: complex
+  states:
+    coordinate: [520, 292]
+    state: enabled
+
 connections:
 - [omnicore_source_0, '0', qtgui_freq_sink_x_0, '0']
+- [omnicore_source_0, '0', qtgui_waterfall_sink_x_0, '0']
+
 metadata:
   file_format: 1

@@ -11,10 +11,10 @@ from unittest.mock import patch
 import numpy as np
 
 
-def _install_gnuradio_stubs():
+def _install_gnuradio_stubs(force=False):
     """Provide minimal in-memory gnuradio/pmt stubs when GNU Radio is not installed."""
     saved = {name: sys.modules.get(name) for name in ("gnuradio", "gnuradio.gr", "pmt")}
-    if "gnuradio.gr" in sys.modules and "pmt" in sys.modules:
+    if not force and "gnuradio.gr" in sys.modules and "pmt" in sys.modules:
         return saved
 
     class _StubTag:
@@ -50,6 +50,10 @@ def _install_gnuradio_stubs():
     pmt_mod.make_tuple = lambda *args: ("tuple", args)
     pmt_mod.is_tuple = lambda x: isinstance(x, tuple) and len(x) == 2 and x[0] == "tuple"
     pmt_mod.tuple_ref = lambda x, i: x[1][i]
+    pmt_mod.cons = lambda a, b: ("pair", a, b)
+    pmt_mod.is_pair = lambda x: isinstance(x, tuple) and len(x) == 3 and x[0] == "pair"
+    pmt_mod.car = lambda x: x[1]
+    pmt_mod.cdr = lambda x: x[2]
     pmt_mod.is_integer = lambda x: isinstance(x, int) or (isinstance(x, tuple) and x[0] == "long")
     pmt_mod.is_dict = lambda x: isinstance(x, dict)
     pmt_mod.to_bool = lambda x: bool(x[1]) if isinstance(x, tuple) and x[0] == "bool" else bool(x)
@@ -103,8 +107,10 @@ def _install_gnuradio_stubs():
     return saved
 
 
-def _restore_modules(saved):
-    sys.modules.pop("omnicore_gr.blocks", None)
+def _restore_modules(saved, pop_blocks=True):
+    if pop_blocks:
+        sys.modules.pop("omnicore_gr.blocks", None)
+    sys.modules.pop("omnicore_gr._blocks_stubbed", None)
     for name, mod in saved.items():
         if mod is None:
             sys.modules.pop(name, None)
@@ -112,8 +118,14 @@ def _restore_modules(saved):
             sys.modules[name] = mod
 
 
-_saved_initial = _install_gnuradio_stubs()
 try:
+    import gnuradio.gr  # noqa: F401
+    import pmt  # noqa: F401
+    _HAS_GNURADIO = True
+except ImportError:
+    _HAS_GNURADIO = False
+
+if _HAS_GNURADIO:
     from omnicore_gr import _och
     from omnicore_gr.device import (
         MAX_SAMPLE_RATE,
@@ -124,8 +136,21 @@ try:
         quantize_tx_attenuation,
         rx_gain_max,
     )
-finally:
-    _restore_modules(_saved_initial)
+else:
+    _saved_initial = _install_gnuradio_stubs()
+    try:
+        from omnicore_gr import _och
+        from omnicore_gr.device import (
+            MAX_SAMPLE_RATE,
+            MIN_SAMPLE_RATE,
+            Device,
+            clamp_rx_gain,
+            multi_sync,
+            quantize_tx_attenuation,
+            rx_gain_max,
+        )
+    finally:
+        _restore_modules(_saved_initial)
 
 
 class MockOCHAPI:
@@ -638,11 +663,15 @@ class DeviceControlAndBlockTests(unittest.TestCase):
         dev2.close()
 
     def test_blocks_tx_no_zero_prefill_tags_and_commands(self):
-        saved = _install_gnuradio_stubs()
+        saved = _install_gnuradio_stubs(force=True)
         try:
-            import importlib
+            import importlib.util
             import pmt
-            blocks_mod = importlib.import_module("omnicore_gr.blocks")
+            blocks_path = Path(__file__).resolve().parent.parent / "omnicore_gr" / "blocks.py"
+            spec = importlib.util.spec_from_file_location("omnicore_gr._blocks_stubbed", blocks_path)
+            blocks_mod = importlib.util.module_from_spec(spec)
+            sys.modules["omnicore_gr._blocks_stubbed"] = blocks_mod
+            spec.loader.exec_module(blocks_mod)
             Source, Sink = blocks_mod.Source, blocks_mod.Sink
 
             class _Graph:
@@ -717,14 +746,16 @@ class DeviceControlAndBlockTests(unittest.TestCase):
             self.assertTrue(tag_map[(0, "omnicore_late")])
             self.assertTrue(tag_map[(3, "omnicore_eob")])
 
-            # Command port test
+            # Command port test (dict and (key . value) PMT pair from qtgui.edit_box_msg)
             rx._handle_command({"freq": 5_200_000_000, "gain1": 70})
             self.assertEqual(self.api.configs[-1].rx_frequency, 5_200_000_000)
             self.assertEqual(self.api.configs[-1].rx_gain[0], 62)
+            rx._handle_command(pmt.cons(pmt.intern("freq"), pmt.from_double(2_440_000_000)))
+            self.assertEqual(self.api.configs[-1].rx_frequency, 2_440_000_000)
 
             # 5) Instant TIMEOUT backoff + pre-start reconfigure reset
             self.api.instant_timeout = True
-            with patch("omnicore_gr.blocks.time.sleep") as mock_sleep:
+            with patch.object(blocks_mod.time, "sleep") as mock_sleep:
                 rx2 = Source(mask=1, graph=_Graph())
                 rx2.start()
                 self.assertEqual(rx2.work([], [rx_buf]), 0)
@@ -762,7 +793,7 @@ class DeviceControlAndBlockTests(unittest.TestCase):
                 self.assertEqual(self.api.tx_calls[-1][1], expected_ticks)
             tx5.stop()
         finally:
-            _restore_modules(saved)
+            _restore_modules(saved, pop_blocks=False)
 
     def test_launcher_fallback_when_grc_main_missing(self):
         launcher = importlib.import_module("omnicore_gr.launcher")
