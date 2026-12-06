@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import ctypes as C
 import time
+import weakref
 from threading import Event, RLock, Thread
 
 import numpy as np
@@ -11,6 +12,103 @@ from . import _och
 from .device import _LOGGER, attach, clamp_rx_gain, quantize_tx_attenuation
 
 DEFAULT_BUFFER_ITEMS = 262_144
+
+BUFFER_TIERS = (
+    (10_000_000, 65_536),
+    (32_000_000, 131_072),
+    (50_000_000, 262_144),
+    (None, 524_288),
+)
+
+
+def recommended_buffer_items(sample_rate):
+    """Return the tiered GNU Radio Min Output Buffer (complex64 samples/ch) for sample_rate."""
+    rate = float(sample_rate)
+    for max_rate, items in BUFFER_TIERS:
+        if max_rate is None or rate <= max_rate:
+            return items
+    return 524_288
+
+
+def _install_tx_buffer_hook(graph, sink):
+    """Auto-size direct upstream TX blocks on graph.connect() unless user set Min Output Buffer."""
+    if graph is None or not hasattr(graph, "connect"):
+        return
+    existing = getattr(graph, "connect")
+    sinks = getattr(existing, "_omnicore_sinks", None)
+    if sinks is not None:
+        sinks.add(sink)
+        return
+
+    sinks = weakref.WeakSet([sink])
+    orig_self = getattr(existing, "__self__", None)
+    if orig_self is graph:
+        orig_func = existing.__func__
+        graph_ref = weakref.ref(graph)
+
+        def _call_orig(*points):
+            g = graph_ref()
+            if g is None:
+                raise RuntimeError("Target graph has been destroyed")
+            return orig_func(g, *points)
+    else:
+        def _call_orig(*points):
+            return existing(*points)
+
+    def _find_sink(dst):
+        for candidate in list(sinks):
+            if dst is candidate:
+                return candidate
+            if hasattr(dst, "unique_id") and hasattr(candidate, "unique_id"):
+                try:
+                    if dst.unique_id() == candidate.unique_id():
+                        return candidate
+                except Exception:
+                    pass
+        return None
+
+    def connect_with_tx_buffer(*points):
+        if len(points) >= 2:
+            endp = []
+            try:
+                for p in points:
+                    if hasattr(p, "to_basic_block") or not isinstance(p, (tuple, list)):
+                        endp.append((p, 0))
+                    elif len(p) == 2:
+                        endp.append((p[0], int(p[1])))
+                    else:
+                        endp = []
+                        break
+            except (TypeError, ValueError):
+                endp = []
+
+            for (src, src_port), (dst, _dst_port) in zip(endp, endp[1:]):
+                matched_sink = _find_sink(dst)
+                if matched_sink is None:
+                    continue
+                if not (hasattr(src, "min_output_buffer") and hasattr(src, "set_min_output_buffer")):
+                    continue
+                try:
+                    current = int(src.min_output_buffer(src_port))
+                except Exception:
+                    continue
+                if current > 0:
+                    continue
+                rate = matched_sink.actual_sample_rate or matched_sink.device.sample_rate
+                target = recommended_buffer_items(rate)
+                try:
+                    src.set_min_output_buffer(src_port, target)
+                except Exception:
+                    continue
+                src_name = src.name() if callable(getattr(src, "name", None)) else type(src).__name__
+                _LOGGER.info(
+                    "[TX BUFFER] auto-sized upstream %s:%d Min Output Buffer -> %d samples (%s, ~%.2f ms @ %.3f MS/s)",
+                    src_name, src_port, target, _fmt_bytes(target * 8), target / float(rate) * 1e3, float(rate) / 1e6,
+                )
+        return _call_orig(*points)
+
+    connect_with_tx_buffer._omnicore_sinks = sinks
+    graph.connect = connect_with_tx_buffer
 
 _AGC_NAMES = {0: "Manual", 1: "Fast", 2: "Slow", 3: "Hybrid"}
 _CHANNEL_LABELS = {1: "1", 2: "2", 3: "1,2"}
@@ -178,6 +276,8 @@ class _Endpoint(gr.sync_block):
                 self._tail = None
                 self._mtu_frames = 0
                 self._warm_frames = 0
+                self._tx_work_calls = 0
+                self._tx_work_samples = 0
             try:
                 with self._stats_lock:
                     self._reconfiguring = 0
@@ -208,6 +308,17 @@ class _Endpoint(gr.sync_block):
         q_str = str(qdepth) if qdepth else "default"
         return f"USB xfer={_fmt_bytes(xfer)}, queue={q_str}, ring={_fmt_bytes(ring)}"
 
+    def _rx_gr_buf_str(self):
+        buf = 0
+        if hasattr(self, "min_output_buffer"):
+            try:
+                buf = int(self.min_output_buffer(0))
+            except Exception:
+                buf = 0
+        if buf <= 0:
+            buf = getattr(self, "_auto_buffer_items", 0)
+        return f" | gr_buf={buf} ({_fmt_bytes(buf * 8)})" if buf > 0 else ""
+
     def _log_stream_start(self):
         rate_msps = self._rate_hz() / 1e6
         ch = _CHANNEL_LABELS[self.mask]
@@ -218,9 +329,9 @@ class _Endpoint(gr.sync_block):
             agc_name = _AGC_NAMES.get(int(agc), str(agc))
             _LOGGER.info(
                 "[RX START] serial=%s | ch=%s | rate=%.6f MS/s | freq=%.3f MHz | bw=%.3f MHz | "
-                "agc=%s(%d) gain=(%s,%s) dB | %s",
+                "agc=%s(%d) gain=(%s,%s) dB | %s%s",
                 ser, ch, rate_msps, float(freq) / 1e6, float(bw) / 1e6,
-                agc_name, int(agc), g1, g2, usb,
+                agc_name, int(agc), g1, g2, usb, self._rx_gr_buf_str(),
             )
         else:
             freq, bw, att1, att2 = self.settings
@@ -346,10 +457,19 @@ class _Endpoint(gr.sync_block):
                 starved = stats["tx_starvation_events"] - previous["tx_starvation_events"]
                 if events <= 0 and starved <= 0:
                     return
+                calls = getattr(self, "_tx_work_calls", 0)
+                avg_chunk = getattr(self, "_tx_work_samples", 0) // calls if calls > 0 else 0
+                if 0 < avg_chunk <= 8192:
+                    rec = recommended_buffer_items(rate_hz)
+                    tip = (
+                        f"Tip: upstream TX blocks are delivering tiny chunks (avg {avg_chunk} samples/call); "
+                        f"set Min Output Buffer >= {rec} on upstream TX blocks (or pass graph=tb in Python)."
+                    )
+                else:
+                    tip = "Tip: ensure upstream produces samples at >= sample_rate or increase host_buffer_bytes."
                 _LOGGER.warning(
-                    "[TX UNDERFLOW] ch=%s @ %.3f MS/s | device_underflows=+%d, host_starvation_events=+%d | "
-                    "Tip: ensure upstream produces samples at >= sample_rate or increase host_buffer_bytes.",
-                    channels, rate_msps, events, starved,
+                    "[TX UNDERFLOW] ch=%s @ %.3f MS/s | device_underflows=+%d, host_starvation_events=+%d | %s",
+                    channels, rate_msps, events, starved, tip,
                 )
 
     def work(self, input_items, output_items):
@@ -406,7 +526,8 @@ class Source(_Endpoint):
             rx_lo_source=lo_source, rx_dc_correction=dc_val, rx_iq_correction=iq_val,
             pps_enabled=pps_enabled,
         )
-        self.set_min_output_buffer(DEFAULT_BUFFER_ITEMS)
+        self._auto_buffer_items = recommended_buffer_items(self.device.sample_rate)
+        self.set_min_output_buffer(self._auto_buffer_items)
 
     def _stream_open_kwargs(self):
         kwargs = super()._stream_open_kwargs()
@@ -543,6 +664,7 @@ class Sink(_Endpoint):
             reference_source=reference_source, time_source=time_source,
             tx_lo_source=lo_source, pps_enabled=pps_enabled,
         )
+        _install_tx_buffer_hook(graph, self)
 
     def set_rf(self, frequency, bandwidth, attenuation1, attenuation2):
         self.device.set_rf(self, (frequency, bandwidth, attenuation1, attenuation2))
@@ -892,6 +1014,8 @@ class Sink(_Endpoint):
         count = len(input_items[0])
         if not count:
             return 0
+        self._tx_work_calls += 1
+        self._tx_work_samples += count
         if self._prefill is None:
             wire_bytes = (2 if self.device.iq_bits == 8 else 3) * self.channels
             self._mtu_frames = max(1, (self._transfer_bytes // 16384) * (16368 // wire_bytes))

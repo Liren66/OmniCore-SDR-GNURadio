@@ -69,13 +69,21 @@ def _install_gnuradio_stubs(force=False):
             self._tags = {p: [] for p in range(max(1, len(self._out_sig)))}
             self._in_tags = []
             self._msg_handlers = {}
-            self._min_out_buf = None
+            self._min_out_buf = {}
 
         def name(self):
             return self._name
 
-        def set_min_output_buffer(self, val):
-            self._min_out_buf = val
+        def min_output_buffer(self, port=0):
+            return self._min_out_buf.get(port, -1)
+
+        def set_min_output_buffer(self, *args):
+            if len(args) == 1:
+                self._min_out_buf[0] = int(args[0])
+            elif len(args) == 2:
+                self._min_out_buf[int(args[0])] = int(args[1])
+            else:
+                raise TypeError("set_min_output_buffer takes 1 or 2 arguments")
 
         def message_port_register_in(self, port):
             self._msg_handlers.setdefault(pmt_mod.symbol_to_string(port), None)
@@ -880,6 +888,110 @@ class DeviceControlAndBlockTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             mock_call.assert_called_once()
             self.assertEqual(mock_call.call_args[0][0][0], "/usr/bin/gnuradio-companion")
+
+    def test_tiered_buffer_recommendations_and_tx_chunk_tip(self):
+        import logging
+        saved = _install_gnuradio_stubs(force=True)
+        logger = logging.getLogger("omnicore_gr")
+        records = []
+
+        class _RecordHandler(logging.Handler):
+            def emit(self, record):
+                records.append((record.levelno, record.getMessage()))
+
+        handler = _RecordHandler()
+        old_level = logger.level
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        try:
+            import importlib.util
+            blocks_path = Path(__file__).resolve().parent.parent / "omnicore_gr" / "blocks.py"
+            spec = importlib.util.spec_from_file_location("omnicore_gr._blocks_stubbed_tiers", blocks_path)
+            blocks_mod = importlib.util.module_from_spec(spec)
+            sys.modules["omnicore_gr._blocks_stubbed_tiers"] = blocks_mod
+            spec.loader.exec_module(blocks_mod)
+
+            rec = blocks_mod.recommended_buffer_items
+            for rate, expected in (
+                (2_083_334, 65_536),
+                (10_000_000, 65_536),
+                (10_000_001, 131_072),
+                (32_000_000, 131_072),
+                (32_000_001, 262_144),
+                (50_000_000, 262_144),
+                (50_000_001, 524_288),
+                (61_440_000, 524_288),
+            ):
+                self.assertEqual(rec(rate), expected, rate)
+
+            class _Upstream:
+                def __init__(self, block_name, preset=-1):
+                    self._block_name = block_name
+                    self._bufs = {} if preset <= 0 else {0: preset}
+
+                def name(self):
+                    return self._block_name
+
+                def min_output_buffer(self, port=0):
+                    return self._bufs.get(port, -1)
+
+                def set_min_output_buffer(self, port, size):
+                    self._bufs[port] = int(size)
+
+            class _Graph:
+                def __init__(self):
+                    self.edges = []
+
+                def connect(self, *points):
+                    self.edges.append(points)
+
+            # 1) Source sets tiered min_output_buffer from sample_rate (and shared Device)
+            g = _Graph()
+            rx = blocks_mod.Source(mask=3, sample_rate=47_000_000, iq_bits=8, graph=g)
+            self.assertEqual(rx.min_output_buffer(0), 262_144)
+
+            # 2) Sink connect hook sizes direct upstream only when unset
+            tx = blocks_mod.Sink(mask=3, sample_rate=47_000_000, iq_bits=8, graph=g)
+            indirect = _Upstream("indirect")
+            direct_auto = _Upstream("direct_auto")
+            direct_manual = _Upstream("direct_manual", preset=16_384)
+            g.connect(indirect, (direct_auto, 0), (tx, 0))
+            g.connect((direct_manual, 0), (tx, 1))
+            self.assertEqual(indirect.min_output_buffer(0), -1)
+            self.assertEqual(direct_auto.min_output_buffer(0), 262_144)
+            self.assertEqual(direct_manual.min_output_buffer(0), 16_384)
+            self.assertEqual(len(g.edges), 2)
+            self.assertTrue(any(lvl == logging.INFO and "[TX BUFFER]" in msg and "262144" in msg for lvl, msg in records), records)
+
+            # 3) TX UNDERFLOW small-chunk vs normal-chunk diagnostic tip
+            records.clear()
+            tx.start()
+            try:
+                tx._tx_work_calls = 10
+                tx._tx_work_samples = 10 * 4096
+                self.api.counters["tx_starvation_events"] = 1
+                tx._report_changes(tx.device.stats(tx._stream))
+                self.assertTrue(
+                    any("tiny chunks (avg 4096 samples/call)" in msg and ">= 262144" in msg for _, msg in records),
+                    records,
+                )
+
+                records.clear()
+                tx._tx_work_calls = 10
+                tx._tx_work_samples = 10 * 131_072
+                self.api.counters["tx_starvation_events"] = 2
+                tx._report_changes(tx.device.stats(tx._stream))
+                self.assertTrue(
+                    any("ensure upstream produces samples" in msg for _, msg in records),
+                    records,
+                )
+            finally:
+                tx.stop()
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(old_level)
+            sys.modules.pop("omnicore_gr._blocks_stubbed_tiers", None)
+            _restore_modules(saved, pop_blocks=False)
 
 
 if __name__ == "__main__":

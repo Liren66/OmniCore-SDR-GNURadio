@@ -171,6 +171,11 @@ documentation: |-
     Range: `0` (auto 64 MiB), or `4 * transfer_bytes .. 536870912` (512 MiB max; at least 768 KiB when transfer_bytes=0).
     At 61.44 MS/s 2R (368.64 MB/s wire), 64 MiB buffers ~174 ms; 128-256 MiB helps prevent host drops during heavy GUI/FFT spikes.
 
+  GNU Radio Min Output Buffer Auto-Sizing (GNU Radio 块输出缓冲自动分段):
+  - When left at GRC default (`0`), `OmniCore Source` automatically sizes its GNU Radio `Min Output Buffer` by `sample_rate`:
+    <= 10 MS/s: 65,536 samples (512 KiB/ch) | 10..32 MS/s: 131,072 (1 MiB/ch) | 32..50 MS/s: 262,144 (2 MiB/ch) | > 50 MS/s: 524,288 (4 MiB/ch).
+  - Manually setting `Min Output Buffer` > 0 in GRC's `Advanced` tab overrides the automatic value.
+
   Runtime Parameter Updates vs Reconfigure (运行中调参行为):
   - Seamless (NO stream pause): `frequency` (RX LO), `gain1`/`gain2` (when `agc=0`). Safe for continuous sliders.
   - Full Reconfigure (brief pause + clears stale buffered samples + auto-resumes):

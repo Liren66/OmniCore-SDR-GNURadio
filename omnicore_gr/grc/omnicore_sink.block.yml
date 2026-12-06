@@ -145,6 +145,12 @@ documentation: |-
     Host-side ring buffer smoothing upstream GNU Radio bursts before the USB TX worker runs dry (`tx_starvation_events`).
     Range: `0` (auto 64 MiB), or `4 * transfer_bytes .. 536870912` (512 MiB max; at least 768 KiB when transfer_bytes=0).
 
+  GNU Radio Upstream Min Output Buffer Auto-Sizing (上游 TX 块缓冲自动分段优化):
+  - By default GNU Radio gives Signal Source / File Source only 32 KiB (4,096 complex samples), which bottlenecks Python/pybind11 calls around ~45 MS/s in 2T2R mode.
+  - `OmniCore Sink` automatically sets `Min Output Buffer` on each directly connected upstream TX block (when left at default `0`) according to `sample_rate`:
+    <= 10 MS/s: 65,536 samples (512 KiB/ch) | 10..32 MS/s: 131,072 (1 MiB/ch) | 32..50 MS/s: 262,144 (2 MiB/ch) | > 50 MS/s: 524,288 (4 MiB/ch).
+  - Any non-zero `Min Output Buffer` manually configured on an upstream block is preserved and never overwritten.
+
   Runtime Parameter Updates vs Reconfigure (运行中调参行为):
   - Seamless (NO stream pause): `attenuation1` / `attenuation2`. Safe for continuous sliders.
   - Full Reconfigure (brief pause + resets USB TX stream + auto-restarts):

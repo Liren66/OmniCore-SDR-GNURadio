@@ -119,7 +119,7 @@ och find
    在 **RadioConda Prompt** 中复制并运行：
 
    ```bat
-   python -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.2/omnicore_gr-0.3.2-py3-none-any.whl
+   python -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.3/omnicore_gr-0.3.3-py3-none-any.whl
    ```
 
 3. **查看本机的 GRC 模块路径**
@@ -168,7 +168,7 @@ och find
 
    ```bash
    python3 -m pip install --user --break-system-packages --no-deps \
-     https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.2/omnicore_gr-0.3.2-py3-none-any.whl
+     https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.3/omnicore_gr-0.3.3-py3-none-any.whl
    ```
 
 2. **验证安装与动态库加载**
@@ -197,11 +197,11 @@ och find
   ```bash
   python3 -m venv --system-site-packages ~/omnicore-gr-venv
   ~/omnicore-gr-venv/bin/pip install --no-deps \
-    https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.2/omnicore_gr-0.3.2-py3-none-any.whl
+    https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.3/omnicore_gr-0.3.3-py3-none-any.whl
   ```
 - **macOS（Homebrew / conda）**：先激活装有 `gnuradio` 的 Python/conda 环境，再运行：
   ```bash
-  python3 -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.2/omnicore_gr-0.3.2-py3-none-any.whl
+  python3 -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.3/omnicore_gr-0.3.3-py3-none-any.whl
   ```
   并在 `~/.zshrc` 中按 Linux 第 3 步导出 `GRC_BLOCKS_PATH`（若使用 conda 版 GNU Radio，同样建议用 `conda env config vars set` 配置）。
 
@@ -342,7 +342,8 @@ GRC_BLOCKS_PATH=$(python3 -c "import omnicore_gr; from pathlib import Path; prin
 | 日志标签 | 级别 | 含义 |
 | --- | --- | --- |
 | `[OmniCore][INFO] [DEVICE OPEN]` | `INFO` | 成功打开板卡，打印实际序列号、OCH 版本、共享采样率（MS/s）与 USB IQ 位宽 |
-| `[OmniCore][INFO] [RX START]` / `[TX START]` | `INFO` | RX/TX 流启动摘要：通道、采样率、中心频率、带宽、AGC/增益或 TX 衰减、实际生效的 USB `xfer / queue / ring` |
+| `[OmniCore][INFO] [TX BUFFER]` | `INFO` | 自动将直连上游 TX 块（`Min Output Buffer` 为默认时）按当前采样率分档放大，消除高采样率小块调用瓶颈 |
+| `[OmniCore][INFO] [RX START]` / `[TX START]` | `INFO` | RX/TX 流启动摘要：通道、采样率、中心频率、带宽、AGC/增益或 TX 衰减、实际生效的 USB `xfer / queue / ring`（RX 另附 `gr_buf`） |
 | `[OmniCore][INFO] [RX RECONFIGURE]` / `[TX RECONFIGURE]` | `INFO` | 改带宽/采样率/AGC/TX LO 触发的**正常**短暂重配与自动续流（会明确提示清除了多少旧缓冲样点且**并非溢出**） |
 | `[OmniCore][WARNING] [RX OVERFLOW]` | `WARNING` | 真实 RX 丢样告警：按增量给出 `device_overflows`（FPGA 侧溢出）和 `host_dropped_samples/channel`（主机环形缓冲满，附约算丢失毫秒数与排查提示） |
 | `[OmniCore][WARNING] [TX UNDERFLOW]` | `WARNING` | TX 欠流告警：给出 `device_underflows`（FPGA DAC 断流）与 `host_starvation_events`（主机队列喂数断档）及提示 |
@@ -486,7 +487,19 @@ print(results)
   - **不断流热调参**：修改 **RX LO 频率**、**RX 手动增益**（未切 AGC 模式）或 **TX 衰减** 时，OCH 走无缝热调参，不暂停流、不清缓冲；可放心绑定 GRC `QT GUI Range` 滑块。
   - **会短暂停流重配的参数**：修改 **RF 带宽**（`rx_bandwidth`/`tx_bandwidth`）、**采样率**（`sample_rate`）、**RX AGC 模式**、**TX 发射流运行中的 TX LO 频率**，以及切换外部 LO / 10 MHz 参考 / RX DC-IQ 校正开关时，OCH 会短暂停顿、清空旧配置遗留的宿主缓冲并自动重启数据流（`work()` 在 `OCH_TIMEOUT` 下自动退避 2 ms，并在 TX 未启动阶段复位预热计数）。这类参数在 GRC 中建议使用 `QT GUI Chooser` 或 `Entry` 控件，避免拖动连续滑块反复触发重配。
   - **溢出告警与正常重配分离**：`0.3.1` 起，上述正常重配导致的缓冲清理仅输出 `INFO: stream reconfigured ... cleared N buffered sample(s)/channel`，不再误报 `WARNING: RX overflow / sample loss`；只有发生实际设备溢出（`device_overflows`）或非重配期间丢样时才输出 `WARNING`。
-- **缓冲与监控**：`Source` 每个输出端口默认设置 GNU Radio 最小缓冲 `DEFAULT_BUFFER_ITEMS = 262,144` 个复样点（2 MiB）。统计监控线程每 0.5 秒按增量输出溢出/欠流 `WARNING`；`Device` 后台线程持续消费 `och_poll_event` 并按级别输出硬件事件日志。
+- **GNU Radio `Min Output Buffer` 分档自动调整与监控**：
+  GNU Radio 默认给信号源/普通处理块仅分配 `32 KiB`（`4,096` 个 `complex64` 样点）的输出环形缓冲；在 2T2R 45–61.44 MS/s 下会导致 `Sink.work()` 每秒被调用上万次、触及 Python/GIL 开销上限并出现 TX 欠流。插件现通过 `recommended_buffer_items(sample_rate)` 按采样率自动分档配置（若你在某模块 `Advanced → Min Output Buffer` 手动填写了非零值，则**完整保留你的手动值、绝不覆盖**）：
+
+  | 采样率区间（`sample_rate`） | 自动 `Min Output Buffer`（样点/通道） | 每通道内存 | 对应时间深度 | 适用说明 |
+  | --- | --- | --- | --- | --- |
+  | `≤ 10 MS/s`（`2.083..10`） | `65,536` | `512 KiB` | `6.6 .. 31.5 ms` | 窄带低延迟，避免低速下积累过久 |
+  | `10 .. 32 MS/s` | `131,072` | `1 MiB` | `4.1 .. 13.1 ms` | 中宽带 12-bit 双工推荐，实测单块调度大于 OCH 192 KiB 传输单元 |
+  | `32 .. 50 MS/s` | `262,144` | `2 MiB` | `5.2 .. 8.2 ms` | 兼容旧常量 `DEFAULT_BUFFER_ITEMS`，47 MS/s 2T2R 8-bit 稳跑 |
+  | `> 50 MS/s`（`50..61.44`） | `524,288` | `4 MiB` | `8.5 .. 10.5 ms` | 61.44 MS/s 满速 2T2R 双工稳跑，显著压低调度次数 |
+
+  - `Source` 在初始化时自动设置自身输出端口缓冲；
+  - `Sink`（当传入 `graph=self` 时，GRC 会自动传入）会在 `connect()` 时自动检查**直连上游块**的输出缓冲，未手工设置时按上表放大并打印 `[TX BUFFER]` 日志；
+  - 统计监控线程每 0.5 秒按增量输出溢出/欠流 `WARNING`（若检测到上游仍在投喂极小块数据也会给出明确提示）；`Device` 后台线程持续消费 `och_poll_event` 并按级别输出硬件事件日志。
 
 ---
 
@@ -498,7 +511,7 @@ print(results)
 # 仅需 Python + NumPy（含实库 ABI 结构体大小校验）
 python3 -m unittest discover -v -s tests -p "test_och_abi.py"
 
-# 在安装 GNU Radio 3.9/3.10 的环境中运行全部 17 项回归测试
+# 在安装 GNU Radio 3.9/3.10 的环境中运行全部 20 项回归测试
 python3 -m unittest discover -v -s tests
 ```
 

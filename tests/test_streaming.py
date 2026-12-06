@@ -263,6 +263,57 @@ class StreamingTest(unittest.TestCase):
         self.assertEqual(len(log.output), 3)
         self.assertIn("device_underflows=+1, host_starvation_events=+0", log.output[-1])
 
+    def test_source_tiered_min_output_buffer(self):
+        for rate, expected in (
+            (4_000_000, 65_536),
+            (20_000_000, 131_072),
+            (47_000_000, 262_144),
+            (61_440_000, 524_288),
+        ):
+            graph = gr.top_block()
+            rx = Source(mask=1, sample_rate=rate, graph=graph)
+            self.assertEqual(rx.min_output_buffer(0), expected)
+            rx.set_min_output_buffer(16_384)
+            self.assertEqual(rx.min_output_buffer(0), 16_384)
+
+    def test_sink_auto_sizes_direct_upstream_and_preserves_manual_and_short_streams(self):
+        graph = gr.top_block()
+        rx = Source(mask=3, sample_rate=47_000_000, iq_bits=8, graph=graph)
+        tx = Sink(mask=3, sample_rate=47_000_000, iq_bits=8, graph=graph)
+        s0 = blocks.vector_source_c([0.1 + 0j, 0.2 + 0j])
+        s1_indirect = blocks.vector_source_c([0.3 + 0j, 0.4 + 0j])
+        s1_direct = blocks.copy(gr.sizeof_gr_complex)
+
+        self.assertEqual(s0.min_output_buffer(0), -1)
+        self.assertEqual(s1_direct.min_output_buffer(0), -1)
+        with self.assertLogs("omnicore_gr", level="INFO") as log:
+            graph.connect((rx, 0), blocks.null_sink(gr.sizeof_gr_complex))
+            graph.connect((rx, 1), blocks.null_sink(gr.sizeof_gr_complex))
+            graph.connect(s0, (tx, 0))
+            graph.connect(s1_indirect, s1_direct, (tx, 1))
+        self.assertEqual(s0.min_output_buffer(0), 262_144)
+        self.assertEqual(s1_direct.min_output_buffer(0), 262_144)
+        self.assertEqual(s1_indirect.min_output_buffer(0), -1)
+        self.assertTrue(any("[TX BUFFER]" in m and "262144" in m for m in log.output), log.output)
+
+        # Verify finite short stream runs cleanly with auto-sized upstream buffer.
+        graph.run()
+        self.assertIsNone(tx.last_error)
+        sent = np.concatenate(self.api.tx)
+        np.testing.assert_array_equal(sent, np.array([[0.1 + 0j, 0.3 + 0j], [0.2 + 0j, 0.4 + 0j]], dtype=np.complex64))
+
+        # Manual user Min Output Buffer on upstream must not be overwritten, and 1-sample finite stream still works.
+        self.api.tx.clear()
+        graph2 = gr.top_block()
+        tx2 = Sink(mask=1, sample_rate=61_440_000, graph=graph2)
+        manual = blocks.vector_source_c([0.5j])
+        manual.set_min_output_buffer(0, 16_384)
+        graph2.connect(manual, tx2)
+        self.assertEqual(manual.min_output_buffer(0), 16_384)
+        graph2.run()
+        self.assertIsNone(tx2.last_error)
+        np.testing.assert_array_equal(np.concatenate(self.api.tx).ravel(), [0.5j])
+
 
 if __name__ == "__main__":
     unittest.main()
