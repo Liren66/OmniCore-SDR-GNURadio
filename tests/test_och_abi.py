@@ -795,6 +795,77 @@ class DeviceControlAndBlockTests(unittest.TestCase):
         finally:
             _restore_modules(saved, pop_blocks=False)
 
+    def test_reconfigure_logging_distinguishes_bandwidth_change_from_overflow(self):
+        import logging
+        saved = _install_gnuradio_stubs(force=True)
+        logger = logging.getLogger("omnicore_gr")
+        records = []
+
+        class _RecordHandler(logging.Handler):
+            def emit(self, record):
+                records.append((record.levelno, record.getMessage()))
+
+        handler = _RecordHandler()
+        old_level = logger.level
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        try:
+            import importlib.util
+            blocks_path = Path(__file__).resolve().parent.parent / "omnicore_gr" / "blocks.py"
+            spec = importlib.util.spec_from_file_location("omnicore_gr._blocks_stubbed_reconf", blocks_path)
+            blocks_mod = importlib.util.module_from_spec(spec)
+            sys.modules["omnicore_gr._blocks_stubbed_reconf"] = blocks_mod
+            spec.loader.exec_module(blocks_mod)
+            Source = blocks_mod.Source
+
+            class _Graph:
+                pass
+
+            orig_configure = self.api.configure
+
+            def _configure_with_flush(handle, cfg):
+                rc = orig_configure(handle, cfg)
+                if len(self.api.configs) > 1 and cfg._obj.rx_bandwidth != self.api.configs[-2].rx_bandwidth:
+                    self.api.counters["host_dropped_samples"] = self.api.counters.get("host_dropped_samples", 0) + 16384
+                return rc
+
+            self.api.configure = _configure_with_flush
+            rx = Source(mask=1, bandwidth=3_000_000, graph=_Graph())
+            rx.start()
+            try:
+                records.clear()
+                rx.set_rf(100_000_000, 5_000_000, 2, 30, 30)
+                rx._report_changes(rx.device.stats(rx._stream))
+                self.assertTrue(
+                    any(lvl == logging.INFO and "stream reconfigured" in msg and "rx_bandwidth=5000000" in msg and "16384" in msg
+                        for lvl, msg in records),
+                    records,
+                )
+                self.assertFalse(any(lvl >= logging.WARNING and "RX overflow" in msg for lvl, msg in records), records)
+
+                # Seamless RX LO retune must not emit a reconfigure notice.
+                records.clear()
+                rx.set_rf(200_000_000, 5_000_000, 2, 30, 30)
+                rx._report_changes(rx.device.stats(rx._stream))
+                self.assertFalse(any("stream reconfigured" in msg for _, msg in records), records)
+
+                # A real overflow outside reconfigure still logs WARNING.
+                records.clear()
+                self.api.counters["host_dropped_samples"] = self.api.counters.get("host_dropped_samples", 0) + 512
+                rx._report_changes(rx.device.stats(rx._stream))
+                self.assertTrue(
+                    any(lvl == logging.WARNING and "RX overflow / sample loss" in msg and "host_dropped_samples/channel=+512" in msg
+                        for lvl, msg in records),
+                    records,
+                )
+            finally:
+                rx.stop()
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(old_level)
+            sys.modules.pop("omnicore_gr._blocks_stubbed_reconf", None)
+            _restore_modules(saved, pop_blocks=False)
+
     def test_launcher_fallback_when_grc_main_missing(self):
         launcher = importlib.import_module("omnicore_gr.launcher")
         with patch("omnicore_gr.launcher.shutil.which", return_value="/usr/bin/gnuradio-companion"), \

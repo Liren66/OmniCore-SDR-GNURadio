@@ -205,18 +205,40 @@ class Device:
                 raise ValueError("Use at most one Source and one Sink per OmniCore Device")
             self._blocks[block.direction] = block
 
-    def _is_full_reconfigure(self, new_cfg):
+    def _reconfigure_reasons(self, new_cfg):
         prev = self._last_config
         if prev is None or not self._streams:
-            return False
-        if (new_cfg.sample_rate != prev.sample_rate or
-                new_cfg.rx_bandwidth != prev.rx_bandwidth or
-                new_cfg.tx_bandwidth != prev.tx_bandwidth or
-                new_cfg.rx_agc != prev.rx_agc):
-            return True
+            return []
+        reasons = []
+        if new_cfg.sample_rate != prev.sample_rate:
+            reasons.append(f"sample_rate={new_cfg.sample_rate}")
+        if new_cfg.rx_bandwidth != prev.rx_bandwidth:
+            reasons.append(f"rx_bandwidth={new_cfg.rx_bandwidth}")
+        if new_cfg.tx_bandwidth != prev.tx_bandwidth:
+            reasons.append(f"tx_bandwidth={new_cfg.tx_bandwidth}")
+        if new_cfg.rx_agc != prev.rx_agc:
+            reasons.append(f"rx_agc={new_cfg.rx_agc}")
         if _och.TX in self._streams and new_cfg.tx_frequency != prev.tx_frequency:
-            return True
-        return False
+            reasons.append(f"tx_frequency={new_cfg.tx_frequency}")
+        return reasons
+
+    def _is_full_reconfigure(self, new_cfg):
+        return bool(self._reconfigure_reasons(new_cfg))
+
+    def _run_reconfigure(self, reason, fn):
+        active_blocks = list(self._blocks.values()) if self._streams else []
+        for block in active_blocks:
+            if hasattr(block, "_begin_reconfigure"):
+                block._begin_reconfigure()
+        ok = False
+        try:
+            res = fn()
+            ok = True
+            return res
+        finally:
+            for block in active_blocks:
+                if hasattr(block, "_end_reconfigure"):
+                    block._end_reconfigure(reason=reason, ok=ok)
 
     def _configure(self):
         cfg = _och.Config()
@@ -225,15 +247,18 @@ class Device:
         cfg.rx_mask = cfg.tx_mask = 0
         for block in self._blocks.values():
             block.apply_config(cfg)
-        full_reconf = self._is_full_reconfigure(cfg)
-        self.api.check(self.api.configure(self._handle, C.byref(cfg)), "configure")
-        self.api.check(self.api.get_config(self._handle, C.byref(cfg)), "get_config")
-        self._last_config = _och.Config.from_buffer_copy(cfg)
-        self.actual_sample_rate = cfg.sample_rate
-        if full_reconf:
-            tx_block = self._blocks.get(_och.TX)
-            if tx_block is not None and hasattr(tx_block, "_on_reconfigure"):
-                tx_block._on_reconfigure()
+        reasons = self._reconfigure_reasons(cfg)
+
+        def apply():
+            self.api.check(self.api.configure(self._handle, C.byref(cfg)), "configure")
+            self.api.check(self.api.get_config(self._handle, C.byref(cfg)), "get_config")
+            self._last_config = _och.Config.from_buffer_copy(cfg)
+            self.actual_sample_rate = cfg.sample_rate
+
+        if reasons:
+            self._run_reconfigure(", ".join(reasons), apply)
+        else:
+            apply()
 
     def _apply_device_options(self):
         if self._reference_source != _och.SOURCE_INTERNAL:
@@ -456,12 +481,23 @@ class Device:
 
     # --- Clock, LO, Front-End Corrections, PPS, and Timebase ---
 
+    def _apply_live_option(self, changed, reason, call):
+        if self._handle:
+            if changed and self._streams:
+                self._run_reconfigure(reason, call)
+            else:
+                call()
+
     def set_reference_source(self, source):
         val = _parse_signal_source(source, "reference_source")
         with self._lock:
+            changed = self._reference_source != val
             self._reference_source = val
-            if self._handle:
-                self.api.check(self.api.set_reference_source(self._handle, val), "set_reference_source")
+            self._apply_live_option(
+                changed,
+                f"reference_source={val}",
+                lambda: self.api.check(self.api.set_reference_source(self._handle, val), "set_reference_source"),
+            )
 
     def get_reference_status(self):
         with self._lock:
@@ -473,16 +509,24 @@ class Device:
     def set_rx_lo_source(self, source):
         val = _parse_signal_source(source, "rx_lo_source")
         with self._lock:
+            changed = self._rx_lo_source != val
             self._rx_lo_source = val
-            if self._handle:
-                self.api.check(self.api.set_rx_lo_source(self._handle, val), "set_rx_lo_source")
+            self._apply_live_option(
+                changed,
+                f"rx_lo_source={val}",
+                lambda: self.api.check(self.api.set_rx_lo_source(self._handle, val), "set_rx_lo_source"),
+            )
 
     def set_tx_lo_source(self, source):
         val = _parse_signal_source(source, "tx_lo_source")
         with self._lock:
+            changed = self._tx_lo_source != val
             self._tx_lo_source = val
-            if self._handle:
-                self.api.check(self.api.set_tx_lo_source(self._handle, val), "set_tx_lo_source")
+            self._apply_live_option(
+                changed,
+                f"tx_lo_source={val}",
+                lambda: self.api.check(self.api.set_tx_lo_source(self._handle, val), "set_tx_lo_source"),
+            )
 
     def get_lo_source(self):
         with self._lock:
@@ -494,16 +538,24 @@ class Device:
     def set_rx_dc_correction(self, enabled):
         val = 1 if enabled else 0
         with self._lock:
+            changed = self._rx_dc_correction is None or self._rx_dc_correction != bool(enabled)
             self._rx_dc_correction = bool(enabled)
-            if self._handle:
-                self.api.check(self.api.set_rx_dc_correction(self._handle, val), "set_rx_dc_correction")
+            self._apply_live_option(
+                changed,
+                f"rx_dc_correction={val}",
+                lambda: self.api.check(self.api.set_rx_dc_correction(self._handle, val), "set_rx_dc_correction"),
+            )
 
     def set_rx_iq_correction(self, enabled):
         val = 1 if enabled else 0
         with self._lock:
+            changed = self._rx_iq_correction is None or self._rx_iq_correction != bool(enabled)
             self._rx_iq_correction = bool(enabled)
-            if self._handle:
-                self.api.check(self.api.set_rx_iq_correction(self._handle, val), "set_rx_iq_correction")
+            self._apply_live_option(
+                changed,
+                f"rx_iq_correction={val}",
+                lambda: self.api.check(self.api.set_rx_iq_correction(self._handle, val), "set_rx_iq_correction"),
+            )
 
     def get_rx_correction(self):
         with self._lock:

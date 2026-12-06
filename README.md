@@ -105,82 +105,138 @@ och find
 
 </details>
 
-### 第二步：在 GNU Radio 的 Python 环境中安装 `omnicore-gr`
+### 第二步：安装 `omnicore-gr` 并在 GRC 中启用模块
 
-> **重要**：必须在**运行 GNU Radio 的同一个 Python 环境**中安装本包。
+> **重要前提**：`omnicore-gr` 必须安装到**运行 GNU Radio 的同一个 Python 环境**中。请按你当前的操作系统选择对应步骤操作：
 
-#### 方式 A：Windows（radioconda Prompt）或通用环境在线安装
+#### Windows（RadioConda，推荐）
 
-从 [Releases](https://github.com/Liren66/OmniCore-SDR-GNURadio/releases) 直接通过 `pip` 联网安装预编译 wheel：
+1. **打开 RadioConda 专用终端**
+   在 Windows **开始菜单 → RadioConda → RadioConda Prompt** 中打开命令行窗口。
+   > **注意**：不要在普通的 PowerShell 或 CMD 中执行以下步骤，否则系统会调用其他 Python，报错 `ModuleNotFoundError: No module named 'gnuradio'`。
 
-```console
-python -c "from gnuradio import gr; print(gr.version())"
-python -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.0/omnicore_gr-0.3.0-py3-none-any.whl
-```
+2. **在线安装插件**
+   在 **RadioConda Prompt** 中复制并运行：
 
-#### 方式 B：Ubuntu 24.04 / Debian 12+（处理 PEP 668 系统 Python 保护）
+   ```bat
+   python -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.1/omnicore_gr-0.3.1-py3-none-any.whl
+   ```
 
-Ubuntu 24.04 使用 `python3` 并启用了 PEP 668（直接 `pip install` 会提示 `externally-managed-environment`）。`--user --break-system-packages --no-deps` 仅将纯 Python 包写入当前用户的 `~/.local/`，不会修改或覆盖任何 `apt` 系统包：
+3. **查看本机的 GRC 模块路径**
+   继续在 **RadioConda Prompt** 中运行下面这行命令，获取插件自带 `.block.yml` 文件所在目录：
 
-```bash
-python3 -m pip install --user --break-system-packages --no-deps \
-  https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.0/omnicore_gr-0.3.0-py3-none-any.whl
-```
+   ```bat
+   python -c "import omnicore_gr; from pathlib import Path; print(Path(omnicore_gr.__file__).parent / 'grc')"
+   ```
 
-若偏好使用虚拟环境，创建时**必须**携带 `--system-site-packages` 以继承 `apt` 安装的 `gnuradio`：
+   终端会打印一行实际路径（盘符与目录取决于你的 RadioConda 安装位置），例如：
 
-```bash
-python3 -m venv --system-site-packages ~/omnicore-gr-venv
-~/omnicore-gr-venv/bin/pip install --no-deps \
-  https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.0/omnicore_gr-0.3.0-py3-none-any.whl
-```
+   ```text
+   D:\RadioConda\Lib\site-packages\omnicore_gr\grc
+   ```
 
-#### 方式 C：从源码克隆安装
+4. **将该路径写入 RadioConda 环境变量**
+   把下面命令 `=` 后面的路径替换为你上一步查到的实际路径并执行：
 
-```bash
-git clone https://github.com/Liren66/OmniCore-SDR-GNURadio.git
-cd OmniCore-SDR-GNURadio
-# Windows (radioconda):
-python -m pip install --no-build-isolation --no-deps .
-# Ubuntu 24.04:
-python3 -m pip install --user --break-system-packages --no-build-isolation --no-deps .
-```
+   ```bat
+   conda env config vars set GRC_BLOCKS_PATH=D:\RadioConda\Lib\site-packages\omnicore_gr\grc
+   ```
 
-安装后可用一行命令验证 `gnuradio` 与 OCH 共享库是否均正确加载：
+   执行下面命令检查配置是否生效，输出中出现 `GRC_BLOCKS_PATH = ...\omnicore_gr\grc` 即表示成功：
 
-```bash
-python3 -c "from gnuradio import gr; import omnicore_gr; print(gr.version(), omnicore_gr._och.api().version_str, omnicore_gr._och.library_path())"
-```
+   ```bat
+   conda env config vars list
+   ```
 
-### 第三步：启动 GRC 或运行例程
+   > **为什么不能只在 Windows“系统/用户环境变量”里添加 `GRC_BLOCKS_PATH`？**
+   > RadioConda 在激活环境与启动 GNU Radio Companion 时，会读取 `<RadioConda>\conda-meta\state` 中的默认规则并清空 `GRC_BLOCKS_PATH`（避免受电脑上其他 GNU Radio 安装干扰），导致你在 Windows 环境变量界面设置的路径失效。通过上面的 `conda env config vars set` 写入后，每次从开始菜单启动 GRC 都会自动带上该路径。（如果你此前已在 Windows 环境变量中设好了 `GRC_BLOCKS_PATH`，也可以运行 `conda env config vars unset GRC_BLOCKS_PATH` 取消清空。）
 
-如果源码目录在本地，可以直接用自带启动器打开示例流图（启动器仅对本次进程追加 `GRC_BLOCKS_PATH`）：
+5. **重启并验证 GNU Radio Companion**
+   - 如果之前已经打开了 GNU Radio Companion，请先**完全关闭**；
+   - 重新从 **开始菜单 → RadioConda → GNU Radio Companion** 启动；
+   - 在右侧模块树中即可看到 **`OmniCore SDR`** 分类（包含 **`OmniCore Source`** 与 **`OmniCore Sink`**）。
+   - （可选）在 **RadioConda Prompt** 中执行下面一行命令，可一次性验证 GNU Radio 与 OCH 动态库均加载正常：
 
-```bash
-python3 -m omnicore_gr.launcher examples/rx_dual_channel.grc
-# 或（若 ~/.local/bin 已在 PATH 中）
-omnicore-grc examples/rx_dual_channel.grc
-```
+     ```bat
+     python -c "from gnuradio import gr; import omnicore_gr; print('GNU Radio:', gr.version(), '| OCH:', omnicore_gr._och.api().version_str)"
+     ```
 
-#### 推荐：永久注册块路径到 `GRC_BLOCKS_PATH`
+#### Linux（Ubuntu 24.04 / Debian 12+）
 
-把以下命令打印的 `grc` 目录写入用户环境变量 `GRC_BLOCKS_PATH` 后，即可直接从桌面快捷方式、`gnuradio-companion` 或 `grcc` 使用 `[OmniCore SDR]` 分类下的模块：
+1. **在线安装插件**
+   Ubuntu 24.04 对系统 Python 启用了 PEP 668 保护（直接 `pip install` 会报错 `externally-managed-environment`）。加入 `--user --break-system-packages --no-deps` 仅会把纯 Python 包安装到当前用户的 `~/.local/`，不会改动或覆盖任何 `apt` 系统包：
 
-```bash
-python3 -c "import omnicore_gr; from pathlib import Path; print(Path(omnicore_gr.__file__).parent / 'grc')"
-```
+   ```bash
+   python3 -m pip install --user --break-system-packages --no-deps \
+     https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.1/omnicore_gr-0.3.1-py3-none-any.whl
+   ```
 
-- **Windows（PowerShell）**：
-  ```powershell
-  $grc = python -c "import omnicore_gr; from pathlib import Path; print(Path(omnicore_gr.__file__).parent / 'grc')"
-  [Environment]::SetEnvironmentVariable("GRC_BLOCKS_PATH", $grc, "User")
-  ```
-- **Linux / macOS（`~/.bashrc` 或 `~/.zshrc`）**：
+2. **验证安装与动态库加载**
+
+   ```bash
+   python3 -c "from gnuradio import gr; import omnicore_gr; print('GNU Radio:', gr.version(), '| OCH:', omnicore_gr._och.api().version_str)"
+   ```
+
+3. **永久注册 GRC 模块路径**
+   将块定义目录追加到 `~/.bashrc`（若使用 zsh，请将 `~/.bashrc` 改为 `~/.zshrc`）：
+
+   ```bash
+   cat << 'EOF' >> ~/.bashrc
+   export GRC_BLOCKS_PATH="$(python3 -c 'import omnicore_gr; from pathlib import Path; print(Path(omnicore_gr.__file__).parent / "grc")'):${GRC_BLOCKS_PATH}"
+   EOF
+   source ~/.bashrc
+   ```
+
+4. **打开 GNU Radio Companion**
+   在终端运行 `gnuradio-companion`，在右侧模块树即可看到 **`OmniCore SDR`** 分类。
+
+<details>
+<summary><b>Linux 虚拟环境（venv）与 macOS 用户说明</b></summary>
+
+- **Linux 虚拟环境**：如果不想使用 `--break-system-packages`，创建虚拟环境时**必须**带上 `--system-site-packages` 以继承系统 `apt` 安装的 `gnuradio`：
   ```bash
-  export GRC_BLOCKS_PATH="$(python3 -c 'import omnicore_gr; from pathlib import Path; print(Path(omnicore_gr.__file__).parent / "grc")'):${GRC_BLOCKS_PATH}"
+  python3 -m venv --system-site-packages ~/omnicore-gr-venv
+  ~/omnicore-gr-venv/bin/pip install --no-deps \
+    https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.1/omnicore_gr-0.3.1-py3-none-any.whl
   ```
+- **macOS（Homebrew / conda）**：先激活装有 `gnuradio` 的 Python/conda 环境，再运行：
+  ```bash
+  python3 -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.1/omnicore_gr-0.3.1-py3-none-any.whl
+  ```
+  并在 `~/.zshrc` 中按 Linux 第 3 步导出 `GRC_BLOCKS_PATH`（若使用 conda 版 GNU Radio，同样建议用 `conda env config vars set` 配置）。
 
-> 说明：若此前存在 `~/.grc_gnuradio/omnicore_*.block.yml`（例如指向旧版本软链或复制文件），新安装后请确认它们指向当前 Python 环境下的 `omnicore_gr/grc/`，或直接删除旧副本改用 `GRC_BLOCKS_PATH`。
+</details>
+
+<details>
+<summary><b>其他安装与启动方式（从源码安装 / 临时启动器）</b></summary>
+
+1. **从源码目录安装**：
+   ```bash
+   git clone https://github.com/Liren66/OmniCore-SDR-GNURadio.git
+   cd OmniCore-SDR-GNURadio
+   # Windows（在 RadioConda Prompt 中）：
+   python -m pip install --no-build-isolation --no-deps .
+   # Ubuntu 24.04：
+   python3 -m pip install --user --break-system-packages --no-build-isolation --no-deps .
+   ```
+   安装完成后仍需按上方对应平台的步骤注册 `GRC_BLOCKS_PATH`。
+
+2. **不配置环境变量、直接用自带启动器打开示例流图**：
+   ```bat
+   :: Windows（RadioConda Prompt，在源码目录内）
+   python -m omnicore_gr.launcher examples/rx_dual_channel.grc
+   ```
+   ```bash
+   # Linux / macOS（在源码目录内）
+   python3 -m omnicore_gr.launcher examples/rx_dual_channel.grc
+   # 或（若 ~/.local/bin 已在 PATH 中）
+   omnicore-grc examples/rx_dual_channel.grc
+   ```
+   自带启动器仅会在本次启动进程内临时追加 `GRC_BLOCKS_PATH`，不会影响开始菜单快捷方式。
+
+> **升级提示**：若此前手动在 `~/.grc_gnuradio/` 下复制或软链过旧版 `omnicore_*.block.yml`，升级后请删除旧副本改用上述 `GRC_BLOCKS_PATH` 方式，避免重复加载旧块定义。
+
+</details>
 
 ### 动态库自动查找规则
 
@@ -386,7 +442,10 @@ print(results)
   - TX 衰减自动钳位到 `[0.0, 89.75] dB` 并按 `0.25 dB` 步进量化。
 - **RX 标签**：在起始、重配置或不连续位置写入 `omnicore_epoch`、`omnicore_flags`、`rx_freq`；具备硬件时间时写入 `omnicore_ticks`、`rx_rate`、`rx_time`；溢出/不连续附加 `omnicore_host_dropped` 与 `omnicore_device_dropped`（`-1` 表示未知）；突发尾与迟到分别写入 `omnicore_eob`、`omnicore_late`。
 - **TX 零前缀行为变更（0.3.0）**：默认**不再**插入 1 个 USB 传输长度的强制零 IQ 前缀（如需旧版行为可传 `zero_prefill=True`）。Sink 在收齐 1 个 USB 传输块的真实数据、收到 `tx_eob` 或流图停止时才触发 `och_start()`，并用最后一个真实样点携带 `OCH_TX_END_OF_BURST` + `och_flush()` + 等待 `OCH_EVENT_TX_BURST_ACK` 收尾。
-- **运行中改参退避**：更改采样率、带宽或 TX 运行中改 TX LO 时，OCH 会短暂暂停流并立即返回 `OCH_TIMEOUT`；`work()` 在极短超时下会自动退避 2 ms，避免空转抢占 Python GIL，并在 TX 未启动阶段发生重配置时自动复位预热计数。
+- **运行中改参行为与重配提示（0.3.1）**：
+  - **不断流热调参**：修改 **RX LO 频率**、**RX 手动增益**（未切 AGC 模式）或 **TX 衰减** 时，OCH 走无缝热调参，不暂停流、不清缓冲；可放心绑定 GRC `QT GUI Range` 滑块。
+  - **会短暂停流重配的参数**：修改 **RF 带宽**（`rx_bandwidth`/`tx_bandwidth`）、**采样率**（`sample_rate`）、**RX AGC 模式**、**TX 发射流运行中的 TX LO 频率**，以及切换外部 LO / 10 MHz 参考 / RX DC-IQ 校正开关时，OCH 会短暂停顿、清空旧配置遗留的宿主缓冲并自动重启数据流（`work()` 在 `OCH_TIMEOUT` 下自动退避 2 ms，并在 TX 未启动阶段复位预热计数）。这类参数在 GRC 中建议使用 `QT GUI Chooser` 或 `Entry` 控件，避免拖动连续滑块反复触发重配。
+  - **溢出告警与正常重配分离**：`0.3.1` 起，上述正常重配导致的缓冲清理仅输出 `INFO: stream reconfigured ... cleared N buffered sample(s)/channel`，不再误报 `WARNING: RX overflow / sample loss`；只有发生实际设备溢出（`device_overflows`）或非重配期间丢样时才输出 `WARNING`。
 - **缓冲与监控**：`Source` 每个输出端口默认设置 GNU Radio 最小缓冲 `DEFAULT_BUFFER_ITEMS = 262,144` 个复样点（2 MiB）。统计监控线程每 0.5 秒按增量输出溢出/欠流 `WARNING`；`Device` 后台线程持续消费 `och_poll_event` 并按级别输出硬件事件日志。
 
 ---
@@ -399,7 +458,7 @@ print(results)
 # 仅需 Python + NumPy（含实库 ABI 结构体大小校验）
 python3 -m unittest discover -v -s tests -p "test_och_abi.py"
 
-# 在安装 GNU Radio 3.9/3.10 的环境中运行全部 16 项回归测试
+# 在安装 GNU Radio 3.9/3.10 的环境中运行全部 17 项回归测试
 python3 -m unittest discover -v -s tests
 ```
 
@@ -422,10 +481,12 @@ python3 examples/file_stream_check.py /path/to/nvme_dir --format cf32
 
 | 现象 | 排查与处理 |
 | --- | --- |
-| Ubuntu 24.04 报错 `externally-managed-environment` | 使用 `python3 -m pip install --user --break-system-packages --no-deps ...` 或带 `--system-site-packages` 的 venv |
+| Windows 普通 PowerShell 报 `ModuleNotFoundError: No module named 'gnuradio'` | 不要在普通 PowerShell / CMD 中运行；请从 **开始菜单 → RadioConda → RadioConda Prompt** 打开专用终端后再执行安装和 `python` 命令 |
+| Windows 已设置用户环境变量 `GRC_BLOCKS_PATH`，但从开始菜单打开 GRC 仍找不到 `OmniCore SDR` | RadioConda 默认通过 `conda-meta\state` 在激活环境时清空 `GRC_BLOCKS_PATH`。请在 **RadioConda Prompt** 中运行 `conda env config vars set GRC_BLOCKS_PATH=<你的 omnicore_gr\grc 路径>`（或 `conda env config vars unset GRC_BLOCKS_PATH`），然后重启 GNU Radio Companion |
+| Ubuntu 24.04 报错 `externally-managed-environment` | 使用 `python3 -m pip install --user --break-system-packages --no-deps ...` 或带 `--system-site-packages` 的 `venv` |
 | `Cannot load omnicore.dll / libomnicore.so.1` | 确认已安装 64 位 OCH，且 `och` 在 `PATH` 中；非标准路径可设置环境变量 `OMNICORE_LIBRARY` 指向共享库绝对路径 |
 | `Expected 64-bit OmniCore Host >= 0.7.0` | 运行的 Python 不是 64 位，或系统加载了旧版 0.6.x OCH 动态库 |
-| GRC 找不到 OmniCore Source / Sink | 使用 `omnicore-grc` 启动，或将 `omnicore_gr/grc` 路径加入用户环境变量 `GRC_BLOCKS_PATH` |
+| Linux / macOS 下 GRC 找不到 OmniCore Source / Sink | 检查 `~/.bashrc`（或 `~/.zshrc`）是否已正确导出 `GRC_BLOCKS_PATH`，或先用 `omnicore-grc` 启动 |
 | 全双工报 `Use at most one Source and one Sink` 或采样率冲突 | 同一流图共板收发时，两个块必须使用相同的 `sample_rate`、`iq_bits` 与 `serial`；同一进程多流图需传 `graph=tb` |
 | `8-bit USB IQ` 报错 | 8 位线格式要求 `mask=3` 且 Source 与 Sink 同时配置双通道 |
 | Windows `och find` 找不到板卡 | 运行 `och-driver check`，需要时以管理员执行 `och-driver install` |

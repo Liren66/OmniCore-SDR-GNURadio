@@ -88,6 +88,8 @@ class _Endpoint(gr.sync_block):
         self._usb_queue_depth_arg = int(usb_queue_depth)
         self._host_buffer_bytes_arg = int(host_buffer_bytes)
         self._io = RLock()
+        self._stats_lock = RLock()
+        self._reconfiguring = 0
         self._stream = None
         self._monitor = None
         self._monitor_stop = Event()
@@ -166,6 +168,8 @@ class _Endpoint(gr.sync_block):
                 self._mtu_frames = 0
                 self._warm_frames = 0
             try:
+                with self._stats_lock:
+                    self._reconfiguring = 0
                 self._stream, self._transfer_bytes, self._previous_stats = self.device.open_stream(
                     self.direction, **self._stream_open_kwargs()
                 )
@@ -186,36 +190,94 @@ class _Endpoint(gr.sync_block):
         # Backpressure can keep the scheduler out of work() during an overrun.
         while not self._monitor_stop.wait(0.5):
             try:
-                self._report_changes(self.device.stats(self._stream))
+                with self._stats_lock:
+                    if self._reconfiguring:
+                        continue
+                    stream = self._stream
+                    if not stream:
+                        continue
+                    stats = self.device.stats(stream)
+                    self._report_changes(stats)
             except Exception as exc:
                 _LOGGER.warning("%s: statistics monitor stopped: %s", self.name(), exc)
                 return
 
+    def _begin_reconfigure(self):
+        with self._stats_lock:
+            stream = self._stream
+            if self._reconfiguring == 0 and stream:
+                try:
+                    self._report_changes(self.device.stats(stream))
+                except Exception:
+                    pass
+            self._reconfiguring += 1
+
+    def _end_reconfigure(self, reason="", ok=True):
+        with self._stats_lock:
+            self._reconfiguring = max(0, self._reconfiguring - 1)
+            if self._reconfiguring > 0:
+                return
+            stream = self._stream
+            if not stream:
+                return
+            try:
+                after = self.device.stats(stream)
+            except Exception:
+                return
+            previous, self._previous_stats = self._previous_stats, after
+            if not previous:
+                return
+            channels = {1: "1", 2: "2", 3: "1,2"}[self.mask]
+            detail = f" ({reason})" if reason else ""
+            if self.direction == _och.RX:
+                dev_ovf = after["device_overflows"] - previous["device_overflows"]
+                discarded = max(0, after["host_dropped_samples"] - previous["host_dropped_samples"])
+                if dev_ovf > 0:
+                    _LOGGER.warning(
+                        "%s [%s ch=%s rate=%s Hz] RX overflow during reconfigure%s: device_overflows=+%d, "
+                        "host_discarded_samples/channel=%d.",
+                        self.name(), self.device.serial or "auto", channels, self.actual_sample_rate,
+                        detail, dev_ovf, discarded,
+                    )
+                elif ok:
+                    _LOGGER.info(
+                        "%s [%s ch=%s rate=%s Hz] stream reconfigured%s; paused briefly and cleared %d "
+                        "buffered sample(s)/channel (normal during RF reconfiguration).",
+                        self.name(), self.device.serial or "auto", channels, self.actual_sample_rate,
+                        detail, discarded,
+                    )
+            elif ok:
+                _LOGGER.info(
+                    "%s [%s ch=%s rate=%s Hz] stream reconfigured%s; paused briefly and restarted TX.",
+                    self.name(), self.device.serial or "auto", channels, self.actual_sample_rate, detail,
+                )
+
     def _report_changes(self, stats):
-        previous, self._previous_stats = self._previous_stats, stats
-        if self.direction == _och.RX:
-            events = stats["device_overflows"] - previous["device_overflows"]
-            dropped = stats["host_dropped_samples"] - previous["host_dropped_samples"]
-            if events <= 0 and dropped <= 0:
-                return
-            message = (
-                f"RX overflow / sample loss: device_overflows=+{events}, "
-                f"host_dropped_samples/channel=+{dropped}. Check downstream and disk throughput."
+        with self._stats_lock:
+            previous, self._previous_stats = self._previous_stats, stats
+            if self.direction == _och.RX:
+                events = stats["device_overflows"] - previous["device_overflows"]
+                dropped = stats["host_dropped_samples"] - previous["host_dropped_samples"]
+                if events <= 0 and dropped <= 0:
+                    return
+                message = (
+                    f"RX overflow / sample loss: device_overflows=+{events}, "
+                    f"host_dropped_samples/channel=+{dropped}. Check downstream and disk throughput."
+                )
+            else:
+                events = stats["device_underflows"] - previous["device_underflows"]
+                starved = stats["tx_starvation_events"] - previous["tx_starvation_events"]
+                if events <= 0 and starved <= 0:
+                    return
+                message = (
+                    f"TX underflow / starvation: device_underflows=+{events}, "
+                    f"host_starvation_events=+{starved}. Check the upstream sample supply."
+                )
+            channels = {1: "1", 2: "2", 3: "1,2"}[self.mask]
+            _LOGGER.warning(
+                "%s [%s ch=%s rate=%s Hz] %s",
+                self.name(), self.device.serial or "auto", channels, self.actual_sample_rate, message,
             )
-        else:
-            events = stats["device_underflows"] - previous["device_underflows"]
-            starved = stats["tx_starvation_events"] - previous["tx_starvation_events"]
-            if events <= 0 and starved <= 0:
-                return
-            message = (
-                f"TX underflow / starvation: device_underflows=+{events}, "
-                f"host_starvation_events=+{starved}. Check the upstream sample supply."
-            )
-        channels = {1: "1", 2: "2", 3: "1,2"}[self.mask]
-        _LOGGER.warning(
-            "%s [%s ch=%s rate=%s Hz] %s",
-            self.name(), self.device.serial or "auto", channels, self.actual_sample_rate, message,
-        )
 
     def work(self, input_items, output_items):
         with self._io:
@@ -443,6 +505,11 @@ class Sink(_Endpoint):
             )
         cfg.tx_mask, cfg.tx_frequency, cfg.tx_bandwidth = self.mask, int(round(freq)), int(round(bw))
         cfg.tx_attenuation[:] = (q1, q2)
+
+    def _end_reconfigure(self, reason="", ok=True):
+        super()._end_reconfigure(reason=reason, ok=ok)
+        if ok:
+            self._on_reconfigure()
 
     def _on_reconfigure(self):
         # OCH reconfiguration discards unstarted TX ring data; reset pre-start state cleanly.
