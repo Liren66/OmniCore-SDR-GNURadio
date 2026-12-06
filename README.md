@@ -119,7 +119,7 @@ och find
    在 **RadioConda Prompt** 中复制并运行：
 
    ```bat
-   python -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.1/omnicore_gr-0.3.1-py3-none-any.whl
+   python -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.2/omnicore_gr-0.3.2-py3-none-any.whl
    ```
 
 3. **查看本机的 GRC 模块路径**
@@ -168,7 +168,7 @@ och find
 
    ```bash
    python3 -m pip install --user --break-system-packages --no-deps \
-     https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.1/omnicore_gr-0.3.1-py3-none-any.whl
+     https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.2/omnicore_gr-0.3.2-py3-none-any.whl
    ```
 
 2. **验证安装与动态库加载**
@@ -197,11 +197,11 @@ och find
   ```bash
   python3 -m venv --system-site-packages ~/omnicore-gr-venv
   ~/omnicore-gr-venv/bin/pip install --no-deps \
-    https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.1/omnicore_gr-0.3.1-py3-none-any.whl
+    https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.2/omnicore_gr-0.3.2-py3-none-any.whl
   ```
 - **macOS（Homebrew / conda）**：先激活装有 `gnuradio` 的 Python/conda 环境，再运行：
   ```bash
-  python3 -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.1/omnicore_gr-0.3.1-py3-none-any.whl
+  python3 -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.2/omnicore_gr-0.3.2-py3-none-any.whl
   ```
   并在 `~/.zshrc` 中按 Linux 第 3 步导出 `GRC_BLOCKS_PATH`（若使用 conda 版 GNU Radio，同样建议用 `conda env config vars set` 配置）。
 
@@ -288,12 +288,14 @@ GRC_BLOCKS_PATH=$(python3 -c "import omnicore_gr; from pathlib import Path; prin
 | `bandwidth` | 整数（Hz） | `3000000` | 模拟射频带宽，`200 kHz .. 56 MHz`（支持运行中更新） |
 | `agc` | `0` / `1` / `2` / `3` | `2` | 增益模式：Manual(0)、Fast(1)、Slow(2)、Hybrid(3) |
 | `gain1` / `gain2` | 整数（dB） | `30` | 手动增益（`-3 .. 76`，按当前 LO 频段自动限幅，见下表） |
-| `dc_correction` *(高级)* | `'default'` / `'on'` / `'off'` | `'default'` | AD9361 RX DC 跟踪校正开关 |
-| `iq_correction` *(高级)* | `'default'` / `'on'` / `'off'` | `'default'` | AD9361 RX 正交 IQ 跟踪校正开关 |
-| `lo_source` *(高级)* | `'internal'` / `'external'` | `'internal'` | RX LO 来源（外部输入需为 2× RF 频率，支持 70 MHz..4 GHz） |
-| `reference_source` *(高级)* | `'internal'` / `'external'` | `'internal'` | 10 MHz 参考时钟源（J3） |
-| `time_source` *(高级)* | `'none'`/`'external'`/`'internal'`/`'sync'` | `'none'` | 硬件时间基准 PPS 源 |
-| `transfer_bytes` / `usb_queue_depth` / `host_buffer_bytes` *(高级)* | 整数（`0`=默认） | `0` | 覆盖底层 OCH USB 传输块大小（16384 倍数）、队列深度（2..128）与环形缓冲 |
+| `dc_correction` *(Advanced)* | `'default'` / `'on'` / `'off'` | `'default'` | AD9361 RX DC 跟踪校正开关 |
+| `iq_correction` *(Advanced)* | `'default'` / `'on'` / `'off'` | `'default'` | AD9361 RX 正交 IQ 跟踪校正开关 |
+| `lo_source` *(Advanced)* | `'internal'` / `'external'` | `'internal'` | RX LO 来源（外部输入需为 2× RF 频率，支持 70 MHz..4 GHz） |
+| `reference_source` *(Advanced)* | `'internal'` / `'external'` | `'internal'` | 10 MHz 参考时钟源（J3） |
+| `time_source` *(Advanced)* | `'none'`/`'external'`/`'internal'`/`'sync'` | `'none'` | 硬件时间基准 PPS 源 |
+| `transfer_bytes` *(Advanced)* | 整数（字节，`0`=默认） | `0`（`196608` = 192 KiB） | 单次 USB 异步传输块大小；`0` 或 `16384 .. 1048576`（16 KiB 整数倍） |
+| `usb_queue_depth` *(Advanced)* | 整数（`0`=默认） | `0`（`32`） | 同时挂起的 USB 异步 URB 请求深度；`0` 或 `2 .. 128` |
+| `host_buffer_bytes` *(Advanced)* | 整数（字节，`0`=默认） | `0`（`67108864` = 64 MiB） | 主机侧环形缓冲容量；`0` 或 `4 * transfer_bytes .. 536870912`（512 MiB） |
 
 - **端口**：可选输入消息端口 `command`（PMT dict 或 `(key . value)` pair）；1 或 2 路 `complex64` 输出（双通道时端口 0 = RX1，端口 1 = RX2；仅选通道 2 时端口 0 = RX2）。
 
@@ -305,9 +307,47 @@ GRC_BLOCKS_PATH=$(python3 -c "import omnicore_gr; from pathlib import Path; prin
 | `frequency` | 整数（Hz） | `100000000` | TX 本振频率，`70 MHz .. 6 GHz` |
 | `bandwidth` | 整数（Hz） | `3000000` | 发射射频带宽，`200 kHz .. 56 MHz` |
 | `attenuation1` / `attenuation2` | 实数（dB） | `60` | 发射衰减，`0 .. 89.75 dB`（`0.25 dB` 步进自动量化） |
-| `lo_source` / `reference_source` / `time_source` / USB 参数 *(高级)* | 同上 | `'internal'` / `'none'` / `0` | TX LO 源、参考源、时间源与 USB 队列参数 |
+| `lo_source` / `reference_source` / `time_source` *(Advanced)* | 同上 | `'internal'` / `'none'` | TX LO 源、10 MHz 参考源与 PPS 时间源 |
+| `transfer_bytes` / `usb_queue_depth` / `host_buffer_bytes` *(Advanced)* | 同上 | `0`（默认 `192 KiB` / `32` / `64 MiB`） | USB 异步块大小、队列深度与主机环形缓冲（范围同上） |
 
 - **端口**：1 或 2 路 `complex64` 输入（满量程为 `±1.0`）；可选输入消息端口 `command`（PMT dict 或 `(key . value)` pair）。
+
+### 3. USB 传输与缓冲参数详解（`Advanced` 标签页）
+
+在 GRC 双击 `OmniCore Source` 或 `OmniCore Sink`，切换到 **`Advanced`** 标签页即可调整以下 3 个底层参数（全部填 **`0`** 表示使用 OCH 默认值；鼠标切换至 **`Documentation`** 标签页也可随时查看完整说明）。数据在主机与 FPGA 之间的三级流水如下：
+
+- **RX**：`FPGA -> USB 异步队列 (usb_queue_depth × transfer_bytes) -> 主机环形缓冲 (host_buffer_bytes) -> GNU Radio`
+- **TX**：`GNU Radio -> 主机环形缓冲 (host_buffer_bytes) -> USB 异步队列 (usb_queue_depth × transfer_bytes) -> FPGA DAC`
+
+| 参数 | 含义与作用 | 默认值（填 `0` 时） | 允许范围 | 调大 / 调小的影响 |
+| --- | --- | --- | --- | --- |
+| `transfer_bytes` | **单次 USB 异步传输块大小**（字节）：主机驱动每次与 CH32H417 交换的样本帧打包块 | `196608`（192 KiB） | `16384 .. 1048576`（16 KiB..1 MiB，必须是 **16384 的整数倍**） | **调小**（如 `32768`/`65536`）：降低交互延迟、缩小 TX 启动门限；**调大**（如 `262144`/`524288`）：降低 USB 中断频率，提升高采样率吞吐 |
+| `usb_queue_depth` | **在途 USB 异步请求深度（URB 队列长度）**：同时预先提交给操作系统 USB 驱动的请求数；USB 侧总缓冲 ≈ `transfer_bytes × usb_queue_depth` | `32`（共 6 MiB） | `2 .. 128` | **调大**（`64..128`）：抗操作系统 USB 调度抖动能力更强，减少高采样率下的硬件 `device_overflows` / `device_underflows`；**调小**：减少内核锁定内存与队列排队延迟 |
+| `host_buffer_bytes` | **主机端 SPSC 环形缓冲大小**（字节）：USB 工作线程与 GNU Radio 调度器/界面之间的隔离缓冲区 | `67108864`（64 MiB） | `4 × transfer_bytes .. 536870912`（`transfer_bytes=0` 时下限 `786432` = 768 KiB，上限 **512 MiB**） | **调大**（如 `134217728` = 128 MiB 或 `268435456` = 256 MiB）：吸收频谱/瀑布图重绘或写盘卡顿，避免 `host_dropped_samples` / `tx_starvation_events`（2R `61.44 MS/s` 线速 `368.64 MB/s` 下，64 MiB 约可缓冲 `174 ms`） |
+
+**常见场景推荐配置**（无需改时保持 `0` 即可）：
+
+| 使用场景 | `transfer_bytes` | `usb_queue_depth` | `host_buffer_bytes` |
+| --- | --- | --- | --- |
+| **日常通用（2.5–20 MS/s）** | `0`（192 KiB） | `0`（32） | `0`（64 MiB） |
+| **低延迟窄带 / 短突发响应（2.5–8 MS/s）** | `32768` 或 `65536` | `16` | `16777216`（16 MiB） |
+| **高采样率 / 双通道（40–61.44 MS/s）或 Windows 笔记本抗溢出** | `262144` 或 `524288` | `64`（或 `128`） | `134217728`（128 MiB）或 `268435456`（256 MiB） |
+
+> **注**：`OmniCore Sink` 在累积够 1 个 `transfer_bytes`（或收到 `tx_eob`/停止流图）时才会触发硬件 `och_start()` 开始发射。
+
+### 4. GRC 控制台日志与告警说明
+
+`omnicore_gr` 默认以 `INFO` 级别向标准错误输出格式化日志（可通过环境变量 `OMNICORE_GR_LOG_LEVEL=DEBUG|INFO|WARNING|ERROR` 调整），在 **GNU Radio Companion 底部控制台（Console）** 可直接看到以下清晰状态：
+
+| 日志标签 | 级别 | 含义 |
+| --- | --- | --- |
+| `[OmniCore][INFO] [DEVICE OPEN]` | `INFO` | 成功打开板卡，打印实际序列号、OCH 版本、共享采样率（MS/s）与 USB IQ 位宽 |
+| `[OmniCore][INFO] [RX START]` / `[TX START]` | `INFO` | RX/TX 流启动摘要：通道、采样率、中心频率、带宽、AGC/增益或 TX 衰减、实际生效的 USB `xfer / queue / ring` |
+| `[OmniCore][INFO] [RX RECONFIGURE]` / `[TX RECONFIGURE]` | `INFO` | 改带宽/采样率/AGC/TX LO 触发的**正常**短暂重配与自动续流（会明确提示清除了多少旧缓冲样点且**并非溢出**） |
+| `[OmniCore][WARNING] [RX OVERFLOW]` | `WARNING` | 真实 RX 丢样告警：按增量给出 `device_overflows`（FPGA 侧溢出）和 `host_dropped_samples/channel`（主机环形缓冲满，附约算丢失毫秒数与排查提示） |
+| `[OmniCore][WARNING] [TX UNDERFLOW]` | `WARNING` | TX 欠流告警：给出 `device_underflows`（FPGA DAC 断流）与 `host_starvation_events`（主机队列喂数断档）及提示 |
+| `[OmniCore][WARNING/ERROR] [EVENT: ...]` | `WARNING`/`ERROR` | 来自 FPGA/OCH 的异步事件（如 `tx_late` 定时过晚、`tx_underflow`、`time_invalidated` 时间基准复位、`transport` USB 异常等） |
+| `[OmniCore][INFO] [RX STOP]` / `[TX STOP]` | `INFO` | 流停止汇总：累计样点数、运行时长、平均吞吐速率以及累计溢出/欠流总数 |
 
 ---
 

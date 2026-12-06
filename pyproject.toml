@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnicore-gr"
-version = "0.3.1"
+version = "0.3.2"
 description = "OmniCore SDR USB source and sink for GNU Radio 3.9/3.10"
 readme = "README.md"
 requires-python = ">=3.8"

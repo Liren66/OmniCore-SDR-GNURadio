@@ -833,33 +833,38 @@ class DeviceControlAndBlockTests(unittest.TestCase):
             rx = Source(mask=1, bandwidth=3_000_000, graph=_Graph())
             rx.start()
             try:
+                self.assertTrue(any(lvl == logging.INFO and "[DEVICE OPEN]" in msg for lvl, msg in records), records)
+                self.assertTrue(any(lvl == logging.INFO and "[RX START]" in msg and "USB xfer=192 KiB, queue=32, ring=64 MiB" in msg for lvl, msg in records), records)
+
                 records.clear()
                 rx.set_rf(100_000_000, 5_000_000, 2, 30, 30)
                 rx._report_changes(rx.device.stats(rx._stream))
                 self.assertTrue(
-                    any(lvl == logging.INFO and "stream reconfigured" in msg and "rx_bandwidth=5000000" in msg and "16384" in msg
+                    any(lvl == logging.INFO and "[RX RECONFIGURE]" in msg and "rx_bandwidth=5000000 Hz" in msg and "16384" in msg
                         for lvl, msg in records),
                     records,
                 )
-                self.assertFalse(any(lvl >= logging.WARNING and "RX overflow" in msg for lvl, msg in records), records)
+                self.assertFalse(any(lvl >= logging.WARNING and "RX OVERFLOW" in msg for lvl, msg in records), records)
 
                 # Seamless RX LO retune must not emit a reconfigure notice.
                 records.clear()
                 rx.set_rf(200_000_000, 5_000_000, 2, 30, 30)
                 rx._report_changes(rx.device.stats(rx._stream))
-                self.assertFalse(any("stream reconfigured" in msg for _, msg in records), records)
+                self.assertFalse(any("RECONFIGURE" in msg for _, msg in records), records)
 
                 # A real overflow outside reconfigure still logs WARNING.
                 records.clear()
                 self.api.counters["host_dropped_samples"] = self.api.counters.get("host_dropped_samples", 0) + 512
                 rx._report_changes(rx.device.stats(rx._stream))
                 self.assertTrue(
-                    any(lvl == logging.WARNING and "RX overflow / sample loss" in msg and "host_dropped_samples/channel=+512" in msg
+                    any(lvl == logging.WARNING and "[RX OVERFLOW]" in msg and "host_dropped_samples/channel=+512" in msg
                         for lvl, msg in records),
                     records,
                 )
             finally:
+                records.clear()
                 rx.stop()
+                self.assertTrue(any(lvl == logging.INFO and "[RX STOP]" in msg for lvl, msg in records), records)
         finally:
             logger.removeHandler(handler)
             logger.setLevel(old_level)

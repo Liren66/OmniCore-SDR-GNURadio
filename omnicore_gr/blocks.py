@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import ctypes as C
-import logging
 import time
 from threading import Event, RLock, Thread
 
@@ -9,11 +8,23 @@ import pmt
 from gnuradio import gr
 
 from . import _och
-from .device import attach, clamp_rx_gain, quantize_tx_attenuation
+from .device import _LOGGER, attach, clamp_rx_gain, quantize_tx_attenuation
 
 DEFAULT_BUFFER_ITEMS = 262_144
 
-_LOGGER = logging.getLogger("omnicore_gr")
+_AGC_NAMES = {0: "Manual", 1: "Fast", 2: "Slow", 3: "Hybrid"}
+_CHANNEL_LABELS = {1: "1", 2: "2", 3: "1,2"}
+
+
+def _fmt_bytes(n):
+    n = int(n)
+    if n <= 0:
+        return "default"
+    if n >= (1 << 20) and n % (1 << 20) == 0:
+        return f"{n >> 20} MiB"
+    if n >= 1024 and n % 1024 == 0:
+        return f"{n >> 10} KiB"
+    return f"{n} B"
 
 
 def _parse_tristate(value, name):
@@ -173,6 +184,7 @@ class _Endpoint(gr.sync_block):
                 self._stream, self._transfer_bytes, self._previous_stats = self.device.open_stream(
                     self.direction, **self._stream_open_kwargs()
                 )
+                self._log_stream_start()
                 self._monitor_stop.clear()
                 self._monitor = Thread(target=self._monitor_counters, name=self.name() + " stats", daemon=True)
                 self._monitor.start()
@@ -182,9 +194,70 @@ class _Endpoint(gr.sync_block):
                 self._record_error(exc)
         return True
 
+    def _dir_tag(self):
+        return "RX" if self.direction == _och.RX else "TX"
+
+    def _rate_hz(self):
+        return self.actual_sample_rate or self.device.sample_rate
+
+    def _usb_summary(self):
+        sa = self.device.stream_args(self.direction)
+        if not sa:
+            return f"USB xfer={_fmt_bytes(self._transfer_bytes)}"
+        xfer, qdepth, ring = sa
+        q_str = str(qdepth) if qdepth else "default"
+        return f"USB xfer={_fmt_bytes(xfer)}, queue={q_str}, ring={_fmt_bytes(ring)}"
+
+    def _log_stream_start(self):
+        rate_msps = self._rate_hz() / 1e6
+        ch = _CHANNEL_LABELS[self.mask]
+        ser = self.device.display_serial()
+        usb = self._usb_summary()
+        if self.direction == _och.RX:
+            freq, bw, agc, g1, g2 = self.settings
+            agc_name = _AGC_NAMES.get(int(agc), str(agc))
+            _LOGGER.info(
+                "[RX START] serial=%s | ch=%s | rate=%.6f MS/s | freq=%.3f MHz | bw=%.3f MHz | "
+                "agc=%s(%d) gain=(%s,%s) dB | %s",
+                ser, ch, rate_msps, float(freq) / 1e6, float(bw) / 1e6,
+                agc_name, int(agc), g1, g2, usb,
+            )
+        else:
+            freq, bw, att1, att2 = self.settings
+            _LOGGER.info(
+                "[TX START] serial=%s | ch=%s | rate=%.6f MS/s | freq=%.3f MHz | bw=%.3f MHz | "
+                "atten=(%.2f,%.2f) dB | %s",
+                ser, ch, rate_msps, float(freq) / 1e6, float(bw) / 1e6,
+                float(att1), float(att2), usb,
+            )
+
+    def _log_stream_stop(self):
+        st = self.last_stats
+        if not st:
+            return
+        ser = self.device.display_serial()
+        ch = _CHANNEL_LABELS[self.mask]
+        samples = st.get("samples", 0)
+        elapsed_s = st.get("elapsed_ns", 0) / 1e9
+        timing = f" ({elapsed_s:.2f} s, avg {samples / elapsed_s / 1e6:.2f} MS/s)" if elapsed_s > 0 else ""
+        if self.direction == _och.RX:
+            _LOGGER.info(
+                "[RX STOP] serial=%s | ch=%s | samples=%d%s | total device_overflows=%d, "
+                "host_dropped=%d samples/ch",
+                ser, ch, samples, timing,
+                st.get("device_overflows", 0), st.get("host_dropped_samples", 0),
+            )
+        else:
+            _LOGGER.info(
+                "[TX STOP] serial=%s | ch=%s | samples=%d%s | total device_underflows=%d, "
+                "host_starvations=%d",
+                ser, ch, samples, timing,
+                st.get("device_underflows", 0), st.get("tx_starvation_events", 0),
+            )
+
     def _record_error(self, exc):
         self.last_error = str(exc)
-        _LOGGER.error("%s: %s", self.name(), exc)
+        _LOGGER.error("[%s ERROR] %s: %s", self._dir_tag(), self.name(), exc)
 
     def _monitor_counters(self):
         # Backpressure can keep the scheduler out of work() during an overrun.
@@ -199,7 +272,7 @@ class _Endpoint(gr.sync_block):
                     stats = self.device.stats(stream)
                     self._report_changes(stats)
             except Exception as exc:
-                _LOGGER.warning("%s: statistics monitor stopped: %s", self.name(), exc)
+                _LOGGER.warning("[%s MONITOR] %s: statistics monitor stopped: %s", self._dir_tag(), self.name(), exc)
                 return
 
     def _begin_reconfigure(self):
@@ -227,57 +300,57 @@ class _Endpoint(gr.sync_block):
             previous, self._previous_stats = self._previous_stats, after
             if not previous:
                 return
-            channels = {1: "1", 2: "2", 3: "1,2"}[self.mask]
-            detail = f" ({reason})" if reason else ""
+            channels = _CHANNEL_LABELS[self.mask]
+            rate_msps = self._rate_hz() / 1e6
+            trigger = reason or "RF parameter change"
             if self.direction == _och.RX:
                 dev_ovf = after["device_overflows"] - previous["device_overflows"]
                 discarded = max(0, after["host_dropped_samples"] - previous["host_dropped_samples"])
                 if dev_ovf > 0:
                     _LOGGER.warning(
-                        "%s [%s ch=%s rate=%s Hz] RX overflow during reconfigure%s: device_overflows=+%d, "
-                        "host_discarded_samples/channel=%d.",
-                        self.name(), self.device.serial or "auto", channels, self.actual_sample_rate,
-                        detail, dev_ovf, discarded,
+                        "[RX OVERFLOW] during reconfigure (%s) | ch=%s @ %.3f MS/s | "
+                        "device_overflows=+%d, host_discarded_samples/channel=%d.",
+                        trigger, channels, rate_msps, dev_ovf, discarded,
                     )
                 elif ok:
                     _LOGGER.info(
-                        "%s [%s ch=%s rate=%s Hz] stream reconfigured%s; paused briefly and cleared %d "
-                        "buffered sample(s)/channel (normal during RF reconfiguration).",
-                        self.name(), self.device.serial or "auto", channels, self.actual_sample_rate,
-                        detail, discarded,
+                        "[RX RECONFIGURE] ch=%s @ %.3f MS/s | trigger: %s | stream briefly paused & resumed, "
+                        "cleared %d stale buffered sample(s)/ch (normal, NOT an overflow).",
+                        channels, rate_msps, trigger, discarded,
                     )
             elif ok:
                 _LOGGER.info(
-                    "%s [%s ch=%s rate=%s Hz] stream reconfigured%s; paused briefly and restarted TX.",
-                    self.name(), self.device.serial or "auto", channels, self.actual_sample_rate, detail,
+                    "[TX RECONFIGURE] ch=%s @ %.3f MS/s | trigger: %s | stream briefly paused & restarted TX.",
+                    channels, rate_msps, trigger,
                 )
 
     def _report_changes(self, stats):
         with self._stats_lock:
             previous, self._previous_stats = self._previous_stats, stats
+            channels = _CHANNEL_LABELS[self.mask]
+            rate_hz = self._rate_hz()
+            rate_msps = rate_hz / 1e6
             if self.direction == _och.RX:
                 events = stats["device_overflows"] - previous["device_overflows"]
                 dropped = stats["host_dropped_samples"] - previous["host_dropped_samples"]
                 if events <= 0 and dropped <= 0:
                     return
-                message = (
-                    f"RX overflow / sample loss: device_overflows=+{events}, "
-                    f"host_dropped_samples/channel=+{dropped}. Check downstream and disk throughput."
+                loss_ms = f" (~{dropped / rate_hz * 1e3:.2f} ms lost)" if dropped > 0 and rate_hz else ""
+                _LOGGER.warning(
+                    "[RX OVERFLOW] ch=%s @ %.3f MS/s | device_overflows=+%d, host_dropped_samples/channel=+%d%s | "
+                    "Tip: lower sample_rate, reduce flowgraph CPU load, or increase host_buffer_bytes.",
+                    channels, rate_msps, events, dropped, loss_ms,
                 )
             else:
                 events = stats["device_underflows"] - previous["device_underflows"]
                 starved = stats["tx_starvation_events"] - previous["tx_starvation_events"]
                 if events <= 0 and starved <= 0:
                     return
-                message = (
-                    f"TX underflow / starvation: device_underflows=+{events}, "
-                    f"host_starvation_events=+{starved}. Check the upstream sample supply."
+                _LOGGER.warning(
+                    "[TX UNDERFLOW] ch=%s @ %.3f MS/s | device_underflows=+%d, host_starvation_events=+%d | "
+                    "Tip: ensure upstream produces samples at >= sample_rate or increase host_buffer_bytes.",
+                    channels, rate_msps, events, starved,
                 )
-            channels = {1: "1", 2: "2", 3: "1,2"}[self.mask]
-            _LOGGER.warning(
-                "%s [%s ch=%s rate=%s Hz] %s",
-                self.name(), self.device.serial or "auto", channels, self.actual_sample_rate, message,
-            )
 
     def work(self, input_items, output_items):
         with self._io:
@@ -306,6 +379,7 @@ class _Endpoint(gr.sync_block):
                     try:
                         self.device.close_stream(self.direction, self.last_stats)
                         self._report_changes(self.last_stats)
+                        self._log_stream_stop()
                     except Exception as exc:
                         self._record_error(exc)
         return True
@@ -376,7 +450,7 @@ class Source(_Endpoint):
         g2, c2 = clamp_rx_gain(gain2, freq_hz)
         if c1 or c2:
             _LOGGER.warning(
-                "%s: RX manual gain clamped for LO %.3f MHz: (%s, %s) -> (%d, %d) dB",
+                "[RX GAIN CLAMP] %s: manual gain clamped for LO %.3f MHz: (%s, %s) -> (%d, %d) dB",
                 self.name(), freq_hz / 1e6, gain1, gain2, g1, g2,
             )
         cfg.rx_mask, cfg.rx_frequency, cfg.rx_bandwidth = self.mask, freq_hz, int(round(bw))
@@ -500,7 +574,7 @@ class Sink(_Endpoint):
         q2, a2 = quantize_tx_attenuation(att2)
         if a1 or a2:
             _LOGGER.warning(
-                "%s: TX attenuation adjusted to 0.25 dB step [0..89.75]: (%s, %s) -> (%.2f, %.2f) dB",
+                "[TX ATTEN QUANTIZE] %s: attenuation adjusted to 0.25 dB step [0..89.75]: (%s, %s) -> (%.2f, %.2f) dB",
                 self.name(), att1, att2, q1, q2,
             )
         cfg.tx_mask, cfg.tx_frequency, cfg.tx_bandwidth = self.mask, int(round(freq)), int(round(bw))

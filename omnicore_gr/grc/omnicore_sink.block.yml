@@ -2,44 +2,47 @@ id: omnicore_sink
 label: OmniCore Sink
 category: '[OmniCore SDR]'
 flags: [python, throttle]
+doc_url: https://github.com/Liren66/OmniCore-SDR-GNURadio
 parameters:
 - id: serial
   label: USB serial (empty for one board)
   dtype: string
   default: "''"
 - id: sample_rate
-  label: Sample rate (Hz)
+  label: Sample rate (Hz, 2.083M..61.44M)
   dtype: int
   default: '4000000'
 - id: iq_bits
   label: USB IQ precision
   dtype: int
   options: ['12', '8']
+  option_labels: ['12-bit packed', '8-bit (requires mask=3 & Source mask=3)']
   default: '12'
 - id: mask
   label: RF channels
   dtype: int
   default: '1'
   options: ['1', '2', '3']
-  option_labels: ['Channel 1', 'Channel 2', 'Channels 1 and 2']
+  option_labels: ['Channel 1 (TX1)', 'Channel 2 (TX2)', 'Channels 1 and 2 (TX1+TX2)']
 - id: frequency
-  label: LO frequency (Hz)
+  label: LO frequency (Hz, 70M..6G)
   dtype: int
   default: '100000000'
 - id: bandwidth
-  label: RF bandwidth (Hz)
+  label: RF bandwidth (Hz, 200k..56M)
   dtype: int
   default: '3000000'
 - id: attenuation1
-  label: TX attenuation 1 (dB)
+  label: TX attenuation 1 (dB, 0..89.75)
   dtype: real
   default: '60'
 - id: attenuation2
-  label: TX attenuation 2 (dB)
+  label: TX attenuation 2 (dB, 0..89.75)
   dtype: real
   default: '60'
 - id: lo_source
   label: TX LO source
+  category: Advanced
   dtype: enum
   options: ["'internal'", "'external'"]
   option_labels: [Internal, External (2x RF)]
@@ -47,6 +50,7 @@ parameters:
   hide: part
 - id: reference_source
   label: 10 MHz reference
+  category: Advanced
   dtype: enum
   options: ["'internal'", "'external'"]
   option_labels: [Internal, External]
@@ -54,23 +58,27 @@ parameters:
   hide: part
 - id: time_source
   label: PPS time source
+  category: Advanced
   dtype: enum
   options: ["'none'", "'external'", "'internal'", "'sync'"]
   option_labels: [None, External, Internal, Sync]
   default: "'none'"
   hide: part
 - id: transfer_bytes
-  label: USB transfer size (0 = default)
+  label: USB transfer size (bytes, 0=192 KiB, 16K..1M step 16K)
+  category: Advanced
   dtype: int
   default: '0'
   hide: part
 - id: usb_queue_depth
-  label: USB queue depth (0 = default)
+  label: USB queue depth (0=32, range 2..128)
+  category: Advanced
   dtype: int
   default: '0'
   hide: part
 - id: host_buffer_bytes
-  label: Host ring bytes (0 = default)
+  label: Host ring buffer (bytes, 0=64 MiB, 4*xfer..512 MiB)
+  category: Advanced
   dtype: int
   default: '0'
   hide: part
@@ -89,10 +97,61 @@ asserts:
 - ${ 200000 <= bandwidth <= 56000000 }
 - ${ 0 <= attenuation1 <= 89.75 }
 - ${ 0 <= attenuation2 <= 89.75 }
+- ${ transfer_bytes == 0 or (16384 <= transfer_bytes <= 1048576 and transfer_bytes % 16384 == 0) }
+- ${ usb_queue_depth == 0 or (2 <= usb_queue_depth <= 128) }
+- ${ host_buffer_bytes == 0 or (4 * (transfer_bytes if transfer_bytes else 196608) <= host_buffer_bytes <= 536870912) }
 templates:
   imports: import omnicore_gr
   make: omnicore_gr.Sink(mask=${mask}, frequency=${frequency}, bandwidth=${bandwidth}, attenuation1=${attenuation1}, attenuation2=${attenuation2}, serial=${serial}, sample_rate=${sample_rate}, iq_bits=${iq_bits}, graph=self, lo_source=${lo_source}, reference_source=${reference_source}, time_source=${time_source}, transfer_bytes=${transfer_bytes}, usb_queue_depth=${usb_queue_depth}, host_buffer_bytes=${host_buffer_bytes})
   callbacks:
   - set_sample_rate(${sample_rate})
   - set_rf(${frequency}, ${bandwidth}, ${attenuation1}, ${attenuation2})
+documentation: |-
+  OmniCore Sink — OmniCoreSDR (AD9361 + Zynq-7020 + USB 3.0) TX block.
+  Accepts complex float32 (fc32) baseband IQ samples (full scale +-1.0) and supports `tx_time`, `omnicore_tx_ticks`, `tx_sob`, and `tx_eob` stream tags.
+
+  General Parameters (常规参数):
+  - serial: USB device serial shown by `och find`. Leave empty ('') for single-board setups.
+    For full duplex on the same board, Source and Sink must share identical serial, sample_rate, and iq_bits.
+  - sample_rate: Shared RX/TX baseband sample rate in Hz.
+    Range: 2,083,334 .. 61,440,000 Hz (recommended >= 2.5 MS/s; hardware FIR is disabled by default).
+  - iq_bits: USB wire precision. `12` (default) uses 12-bit packed IQ (3 B/ch/sample).
+    `8` uses 8-bit IQ (2 B/ch/sample, requires 2R+2T i.e. Source mask=3 AND Sink mask=3).
+  - mask: Active TX channels (`1`=TX1, `2`=TX2, `3`=TX1+TX2).
+  - frequency: TX LO frequency in Hz (`70,000,000 .. 6,000,000,000`).
+  - bandwidth: AD9361 analog TX baseband filter width in Hz (`200,000 .. 56,000,000`).
+  - attenuation1 / attenuation2: TX output attenuation in dB (`0.0 .. 89.75` dB, quantized to `0.25 dB` steps).
+    `0 dB` = maximum output power; `89.75 dB` = minimum output power (use >= 30 dB external attenuator for loopback!).
+
+  Advanced — Clock & LO (高级射频与时钟):
+  - lo_source: TX LO source (`'internal'` or `'external'`; external input must be 2x RF frequency, 70 MHz..4 GHz).
+  - reference_source: 10 MHz reference clock (`'internal'` or `'external'` J3).
+  - time_source: Hardware timestamp PPS source (`'none'`, `'external'`, `'internal'`, `'sync'`).
+
+  Advanced — USB Transfer & Host Buffering (高级 USB 传输与缓冲参数):
+  Data pipeline: GNU Radio -> Host Ring (`host_buffer_bytes`) -> USB 3.0 Async URB Queue (`usb_queue_depth` x `transfer_bytes`) -> FPGA DAC.
+  Set any field to `0` to use the OCH default.
+
+  - transfer_bytes (`0` = default 196608 = 192 KiB):
+    Bytes per asynchronous USB transfer block from host to CH32H417.
+    Range: `0` (auto 192 KiB), or a multiple of `16384` (16 KiB) in `16384 .. 1048576` (16 KiB .. 1 MiB).
+    Note: Sink waits until >= 1 `transfer_bytes` block (or `tx_eob` / flowgraph stop) before starting hardware TX.
+    Smaller (32K-64K): lower latency & smaller startup threshold. Larger (192K-512K): higher throughput at >= 20 MS/s.
+  - usb_queue_depth (`0` = default 32):
+    Number of in-flight asynchronous USB URBs (`2 .. 128`).
+    Total queued USB data = `transfer_bytes * usb_queue_depth` (default: 192 KiB * 32 = 6 MiB).
+    Increase to `64..128` if TX underflows (`device_underflows`) appear at high sample rates.
+  - host_buffer_bytes (`0` = default 67108864 = 64 MiB):
+    Host-side ring buffer smoothing upstream GNU Radio bursts before the USB TX worker runs dry (`tx_starvation_events`).
+    Range: `0` (auto 64 MiB), or `4 * transfer_bytes .. 536870912` (512 MiB max; at least 768 KiB when transfer_bytes=0).
+
+  Runtime Parameter Updates vs Reconfigure (运行中调参行为):
+  - Seamless (NO stream pause): `attenuation1` / `attenuation2`. Safe for continuous sliders.
+  - Full Reconfigure (brief pause + resets USB TX stream + auto-restarts):
+    `frequency` (TX LO triggers quadrature calibration while TX is active), `bandwidth`, or `sample_rate`.
+    Prefer `QT GUI Chooser` / `Entry` instead of continuous sliders for these parameters.
+
+  Message Port (`command`):
+  - Accepts PMT dict (`pmt.to_pmt({"atten1": 30})`) or pair (`pmt.cons(pmt.intern("attenuation1"), pmt.from_double(30))`).
+  - Supported keys: `freq`/`frequency`, `rate`/`sample_rate`, `bw`/`bandwidth`, `attenuation`/`atten`, `attenuation1`, `attenuation2`, `hop_timing`, `hop_stop`.
 file_format: 1

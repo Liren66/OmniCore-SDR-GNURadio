@@ -1,12 +1,42 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import ctypes as C
 import logging
+import os
+import sys
 from threading import Event, RLock, Thread
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from . import _och
 
-_LOGGER = logging.getLogger("omnicore_gr")
+_EVENT_HINTS = {
+    _och.EVENT_TRANSPORT: "USB link/transport error",
+    _och.EVENT_TX_ERROR: "TX packet header/sequence error",
+    _och.EVENT_TX_LATE: "scheduled tx_time missed; packet arrived at FPGA too late",
+    _och.EVENT_TX_UNDERFLOW: "FPGA DAC ran out of TX samples (upstream too slow or starved)",
+    _och.EVENT_RX_LATE: "scheduled RX command time missed",
+    _och.EVENT_TIME_INVALIDATED: "hardware timebase reset after clock/sample-rate change",
+    _och.EVENT_RX_GAP: "FPGA RX sample gap (hardware overflow)",
+}
+
+
+def _configure_logger():
+    logger = logging.getLogger("omnicore_gr")
+    if not getattr(logger, "_omnicore_configured", False):
+        level_name = os.environ.get("OMNICORE_GR_LOG_LEVEL", "INFO").strip().upper()
+        level = getattr(logging, level_name, logging.INFO)
+        if not isinstance(level, int):
+            level = logging.INFO
+        logger.setLevel(level)
+        if not logger.handlers:
+            handler = logging.StreamHandler()
+            handler.setFormatter(logging.Formatter("[OmniCore][%(levelname)s] %(message)s"))
+            logger.addHandler(handler)
+            logger.propagate = False
+        logger._omnicore_configured = True
+    return logger
+
+
+_LOGGER = _configure_logger()
 
 # AD9361 limits matching OmniCore Host bindings/common/Mapping.hpp & configuration.cpp.
 # OCH 0.9.0+ disables the AD9361 FIR by default, giving ~2.083 MSPS minimum rate.
@@ -170,10 +200,19 @@ class Device:
         self._handle = _och.Handle()
         self._explicit_open = False
         self._streams = {}
+        self._stream_args = {}
         self._last_config = None
         self._event_thread = None
         self._event_stop = Event()
         self._tx_burst_ack = Event()
+
+    def display_serial(self):
+        if isinstance(self.device_info, dict) and self.device_info.get("serial"):
+            return self.device_info["serial"]
+        return self.serial or "auto"
+
+    def stream_args(self, direction):
+        return self._stream_args.get(direction)
 
     def _merge_options(self, *, reference_source, time_source, rx_lo_source, tx_lo_source,
                        rx_dc_correction, rx_iq_correction, pps_enabled):
@@ -211,15 +250,15 @@ class Device:
             return []
         reasons = []
         if new_cfg.sample_rate != prev.sample_rate:
-            reasons.append(f"sample_rate={new_cfg.sample_rate}")
+            reasons.append(f"sample_rate={new_cfg.sample_rate} Hz ({new_cfg.sample_rate / 1e6:.3f} MS/s)")
         if new_cfg.rx_bandwidth != prev.rx_bandwidth:
-            reasons.append(f"rx_bandwidth={new_cfg.rx_bandwidth}")
+            reasons.append(f"rx_bandwidth={new_cfg.rx_bandwidth} Hz ({new_cfg.rx_bandwidth / 1e6:.3f} MHz)")
         if new_cfg.tx_bandwidth != prev.tx_bandwidth:
-            reasons.append(f"tx_bandwidth={new_cfg.tx_bandwidth}")
+            reasons.append(f"tx_bandwidth={new_cfg.tx_bandwidth} Hz ({new_cfg.tx_bandwidth / 1e6:.3f} MHz)")
         if new_cfg.rx_agc != prev.rx_agc:
             reasons.append(f"rx_agc={new_cfg.rx_agc}")
         if _och.TX in self._streams and new_cfg.tx_frequency != prev.tx_frequency:
-            reasons.append(f"tx_frequency={new_cfg.tx_frequency}")
+            reasons.append(f"tx_frequency={new_cfg.tx_frequency} Hz ({new_cfg.tx_frequency / 1e6:.3f} MHz)")
         return reasons
 
     def _is_full_reconfigure(self, new_cfg):
@@ -302,18 +341,21 @@ class Device:
             reported_error = False
             if ev.type == _och.EVENT_TX_BURST_ACK:
                 self._tx_burst_ack.set()
-            msg = ev.message.decode(errors="replace")
+            msg = ev.message.decode(errors="replace").strip()
             name = _och.EVENT_NAMES.get(ev.type, f"event_{ev.type}")
-            prefix = f"OmniCore [{self.serial or 'auto'}] {name}"
-            if ev.count > 1:
-                prefix += f" x{ev.count}"
+            count_part = f" x{ev.count}" if ev.count > 1 else ""
+            hint = _EVENT_HINTS.get(ev.type, "")
+            hint_part = f" ({hint})" if hint else ""
+            detail = f"[EVENT: {name}{count_part}] serial={self.display_serial()}{hint_part}"
+            if msg:
+                detail = f"{detail}: {msg}"
             if ev.type in (_och.EVENT_TRANSPORT, _och.EVENT_TX_ERROR):
-                _LOGGER.error("%s: %s", prefix, msg)
+                _LOGGER.error("%s", detail)
             elif ev.type in (_och.EVENT_DEVICE, _och.EVENT_TX_LATE, _och.EVENT_TX_UNDERFLOW,
                              _och.EVENT_RX_LATE, _och.EVENT_TIME_INVALIDATED):
-                _LOGGER.warning("%s: %s", prefix, msg)
+                _LOGGER.warning("%s", detail)
             else:
-                _LOGGER.debug("%s: %s", prefix, msg)
+                _LOGGER.debug("%s", detail)
 
     def _start_event_thread(self):
         if getattr(self.api, "poll_event", None) is None:
@@ -357,6 +399,12 @@ class Device:
             self._configure()
             self._apply_device_options()
             self._start_event_thread()
+            rate = self.actual_sample_rate or self.sample_rate
+            _LOGGER.info(
+                "[DEVICE OPEN] serial=%s | OCH=%s | rate=%.6f MS/s | iq=%d-bit",
+                self.display_serial(), getattr(self.api, "version_str", "unknown"),
+                rate / 1e6, self.iq_bits,
+            )
         except Exception:
             self._close_handle()
             raise
@@ -445,6 +493,7 @@ class Device:
                 stream = _och.Handle()
                 self.api.check(self.api.create_stream(self._handle, C.byref(args), C.byref(stream)), "create_stream")
                 self._streams[direction] = stream
+                self._stream_args[direction] = (args.transfer_bytes, args.usb_queue_depth, args.host_buffer_bytes)
                 initial_stats = self.stats(stream)
                 if direction == _och.RX:
                     self.api.check(self.api.start(stream), "start RX")
@@ -461,6 +510,7 @@ class Device:
     def close_stream(self, direction, final_stats=None):
         with self._lock:
             stream = self._streams.pop(direction, None)
+            self._stream_args.pop(direction, None)
             try:
                 if stream:
                     try:
