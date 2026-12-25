@@ -137,6 +137,7 @@ if _HAS_GNURADIO:
     from omnicore_gr import _och
     from omnicore_gr.device import (
         MAX_SAMPLE_RATE,
+        MAX_STANDARD_SAMPLE_RATE,
         MIN_SAMPLE_RATE,
         Device,
         clamp_rx_gain,
@@ -150,6 +151,7 @@ else:
         from omnicore_gr import _och
         from omnicore_gr.device import (
             MAX_SAMPLE_RATE,
+            MAX_STANDARD_SAMPLE_RATE,
             MIN_SAMPLE_RATE,
             Device,
             clamp_rx_gain,
@@ -162,7 +164,7 @@ else:
 
 
 class MockOCHAPI:
-    def __init__(self, *, version="1.0.2", abi_version=1):
+    def __init__(self, *, version="1.1.1", abi_version=1):
         self.version_str = version
         self.version_tuple = _och.parse_version(version)
         self.abi_version = abi_version
@@ -441,6 +443,92 @@ class MockOCHAPI:
         self.hop_stopped = True
         return 0
 
+    def command(self, handle, cmd, reply, capacity, timeout):
+        text = cmd.decode(errors="replace")
+        self.calls.append(("command", text))
+        resp = f"ok:{text}".encode()
+        C.memmove(reply, resp, min(len(resp), capacity - 1))
+        return 0
+
+    def get_clock(self, handle, cfg):
+        assert cfg._obj.struct_size == C.sizeof(_och.ClockConfig)
+        cfg._obj.reference_hz = 40_000_000
+        cfg._obj.rx_hz[5] = self.configs[-1].sample_rate if self.configs else 4_000_000
+        cfg._obj.tx_hz[5] = cfg._obj.rx_hz[5]
+        return 0
+
+    def get_fir(self, handle, direction, cfg):
+        assert cfg._obj.struct_size == C.sizeof(_och.FirConfig)
+        cfg._obj.direction = direction
+        cfg._obj.enabled = 0
+        return 0
+
+    def set_fir_enabled(self, handle, rx_en, tx_en):
+        self.calls.append(("set_fir_enabled", rx_en, tx_en))
+        return 0
+
+    def get_rx_rssi(self, handle, st):
+        assert st._obj.struct_size == C.sizeof(_och.RxRssi)
+        st._obj.enabled = 1
+        st._obj.valid[0] = 1
+        st._obj.rssi_db[0] = -42.5
+        return 0
+
+    def set_rx_rssi_enabled(self, handle, enabled):
+        self.calls.append(("set_rx_rssi_enabled", enabled))
+        return 0
+
+    def get_pps_status(self, handle, st):
+        assert st._obj.struct_size == C.sizeof(_och.PpsStatus)
+        st._obj.available = 1
+        return 0
+
+    def get_vcxo_status(self, handle, st):
+        assert st._obj.struct_size == C.sizeof(_och.VcxoStatus)
+        st._obj.bridge_alive = 1
+        return 0
+
+    def get_power_status(self, handle, st, timeout):
+        assert st._obj.struct_size == C.sizeof(_och.PowerStatus)
+        st._obj.snapshot_valid = 1
+        st._obj.supports_3a = 1
+        return 0
+
+    def get_core_temperature(self, handle, st):
+        assert st._obj.struct_size == C.sizeof(_och.CoreTemperature)
+        st._obj.valid = 1
+        st._obj.milli_celsius = 51250
+        return 0
+
+    def default_uhsif_train_args(self, args):
+        args._obj.struct_size = C.sizeof(_och.UhsifTrainArgs)
+        args._obj.flags = (
+            _och.UHSIF_TRAIN_APPLY
+            | _och.UHSIF_TRAIN_KEEP_DEFAULT_IF_ALL_PASS
+            | _och.UHSIF_TRAIN_CHECK_RX
+        )
+
+    def uhsif_get_delay(self, handle, cfg):
+        assert cfg._obj.struct_size == C.sizeof(_och.UhsifDelayConfig)
+        cfg._obj.capable = 1
+        cfg._obj.default_tap = _och.UHSIF_DEFAULT_TAP
+        cfg._obj.global_tap = _och.UHSIF_DEFAULT_TAP
+        return 0
+
+    def uhsif_reset_delay(self, handle):
+        self.calls.append(("uhsif_reset_delay",))
+        return 0
+
+    def uhsif_train(self, handle, args, res):
+        assert args._obj.struct_size == C.sizeof(_och.UhsifTrainArgs)
+        assert res._obj.struct_size == C.sizeof(_och.UhsifTrainResult)
+        self.calls.append(("uhsif_train", args._obj.per_bit, args._obj.flags))
+        res._obj.verified = 1
+        res._obj.kept_default = 1
+        res._obj.global_selected_tap = _och.UHSIF_DEFAULT_TAP
+        res._obj.rx_passed = 1
+        return 0
+
 
 class OchBindingAndABITests(unittest.TestCase):
     def test_parse_version_and_gating(self):
@@ -462,7 +550,7 @@ class OchBindingAndABITests(unittest.TestCase):
                 fn = lambda *args: 0
                 return fn
 
-        for ok_ver in ("0.7.0", "0.7.2", "0.9.1", "1.0.1", "1.0.2", "1.9.0"):
+        for ok_ver in ("0.7.0", "0.7.2", "0.9.1", "1.0.1", "1.0.3", "1.1.0", "1.1.1", "1.9.0"):
             with patch("omnicore_gr._och.library_path", return_value="mock.dll"), \
                  patch("omnicore_gr._och.C.CDLL", return_value=FakeCDLL(ok_ver)):
                 api = _och.API()
@@ -549,6 +637,16 @@ class OchBindingAndABITests(unittest.TestCase):
             _och.HopStep: 12,
             _och.HopPlan: 88,
             _och.HopStatus: 112,
+            _och.FirConfig: 320,
+            _och.ClockConfig: 88,
+            _och.PpsStatus: 96,
+            _och.VcxoStatus: 112,
+            _och.PowerStatus: 64,
+            _och.CoreTemperature: 32,
+            _och.RxRssi: 56,
+            _och.UhsifDelayConfig: 76,
+            _och.UhsifTrainArgs: 48,
+            _och.UhsifTrainResult: 532,
         }
         for cls, size in expected_sizes.items():
             self.assertEqual(C.sizeof(cls), size, f"Size mismatch for {cls.__name__}")
@@ -556,6 +654,11 @@ class OchBindingAndABITests(unittest.TestCase):
         cfg = _och.Config()
         api.default_config(C.byref(cfg))
         self.assertEqual(cfg.struct_size, C.sizeof(_och.Config))
+
+        if api.default_uhsif_train_args is not None:
+            uargs = _och.UhsifTrainArgs()
+            api.default_uhsif_train_args(C.byref(uargs))
+            self.assertEqual(uargs.struct_size, C.sizeof(_och.UhsifTrainArgs))
 
         args = _och.StreamArgs()
         api.default_stream_args(C.byref(args), _och.RX)
@@ -614,8 +717,86 @@ class DeviceControlAndBlockTests(unittest.TestCase):
             Device(sample_rate=MIN_SAMPLE_RATE - 1)
         dev = Device(sample_rate=MIN_SAMPLE_RATE)
         self.assertEqual(dev.sample_rate, MIN_SAMPLE_RATE)
+        self.assertEqual(MAX_STANDARD_SAMPLE_RATE, 61_440_000)
+        self.assertEqual(MAX_SAMPLE_RATE, 122_880_000)
+        dev.set_sample_rate(MAX_SAMPLE_RATE)
+        self.assertEqual(dev.sample_rate, MAX_SAMPLE_RATE)
         with self.assertRaises(ValueError):
             dev.set_sample_rate(MAX_SAMPLE_RATE + 1)
+
+    def test_och_110_overclock_all_mode_iq8_and_uhsif(self):
+        saved = _install_gnuradio_stubs(force=True)
+        try:
+            import importlib.util
+            blocks_path = Path(__file__).resolve().parent.parent / "omnicore_gr" / "blocks.py"
+            spec = importlib.util.spec_from_file_location("omnicore_gr._blocks_stubbed_111", blocks_path)
+            blocks_mod = importlib.util.module_from_spec(spec)
+            sys.modules["omnicore_gr._blocks_stubbed_111"] = blocks_mod
+            spec.loader.exec_module(blocks_mod)
+
+            class _Graph:
+                def connect(self, *points):
+                    pass
+
+            # 1) 122.88 MS/s 1R1T 8-bit full duplex succeeds on OCH 1.1.1 and gets 1M buffer tier
+            g1 = _Graph()
+            rx_oc = blocks_mod.Source(mask=1, sample_rate=122_880_000, iq_bits=8, graph=g1)
+            tx_oc = blocks_mod.Sink(mask=2, sample_rate=122_880_000, iq_bits=8, graph=g1)
+            self.assertEqual(rx_oc.min_output_buffer(0), 1_048_576)
+            rx_oc.start()
+            tx_oc.start()
+            self.assertIsNone(rx_oc.last_error)
+            self.assertIsNone(tx_oc.last_error)
+            self.assertEqual(self.api.configs[-1].sample_rate, 122_880_000)
+            self.assertEqual(self.api.configs[-1].usb_iq_bits, 8)
+            self.assertEqual((self.api.configs[-1].rx_mask, self.api.configs[-1].tx_mask), (1, 2))
+            tx_oc.stop()
+            rx_oc.stop()
+
+            # 2) > 61.44 MS/s rejects dual-channel mask=3 immediately (both on init and runtime set_sample_rate)
+            with self.assertRaisesRegex(ValueError, "1R1T"):
+                blocks_mod.Source(mask=3, sample_rate=80_000_000, graph=_Graph())
+            g2 = _Graph()
+            rx_2r = blocks_mod.Source(mask=3, sample_rate=61_440_000, iq_bits=8, graph=g2)
+            with self.assertRaisesRegex(ValueError, "1R1T"):
+                rx_2r.set_sample_rate(80_000_000)
+            self.assertEqual(rx_2r.device.sample_rate, 61_440_000)
+
+            # 3) Legacy OCH (< 1.1.0) rejects > 61.44 MS/s and non-2T2R 8-bit with clear version message
+            self.api.version_str = "1.0.3"
+            self.api.version_tuple = (1, 0, 3)
+            rx_legacy_oc = blocks_mod.Source(mask=1, sample_rate=100_000_000, graph=_Graph())
+            rx_legacy_oc.start()
+            self.assertIn("1.1.0", rx_legacy_oc.last_error)
+            rx_legacy_iq8 = blocks_mod.Source(mask=1, sample_rate=20_000_000, iq_bits=8, graph=_Graph())
+            rx_legacy_iq8.start()
+            self.assertIn("1.1.0", rx_legacy_iq8.last_error)
+            self.api.version_str = "1.1.1"
+            self.api.version_tuple = (1, 1, 1)
+
+            # 4) Device.command, diagnostics, and UHSIF training wrappers
+            dev = Device(sample_rate=30_720_000)
+            rx_dummy = blocks_mod.Source(dev, mask=1)
+            self.assertIs(rx_dummy.device, dev)
+            self.assertEqual(dev.command("system_info?"), "ok:system_info?")
+            self.assertEqual(dev.get_clock()["reference_hz"], 40_000_000)
+            self.assertEqual(dev.get_fir("rx")["enabled"], 0)
+            dev.set_fir_enabled(False, False)
+            dev.set_rx_rssi_enabled(True)
+            self.assertEqual(dev.get_rx_rssi()["rssi_db"][0], -42.5)
+            self.assertEqual(dev.get_pps_status()["available"], 1)
+            self.assertEqual(dev.get_vcxo_status()["bridge_alive"], 1)
+            self.assertEqual(dev.get_power_status()["supports_3a"], 1)
+            self.assertEqual(dev.get_core_temperature()["milli_celsius"], 51250)
+            self.assertEqual(dev.uhsif_get_delay()["default_tap"], 24)
+            ures = dev.uhsif_train(per_bit=True, check_rx=True)
+            self.assertEqual(ures["verified"], 1)
+            self.assertEqual(ures["rx_passed"], 1)
+            dev.uhsif_reset_delay()
+            dev.close()
+        finally:
+            sys.modules.pop("omnicore_gr._blocks_stubbed_111", None)
+            _restore_modules(saved, pop_blocks=False)
 
     def test_abi_mismatch_rejected_on_open(self):
         self.api.abi_version = 2
@@ -921,6 +1102,8 @@ class DeviceControlAndBlockTests(unittest.TestCase):
                 (50_000_000, 262_144),
                 (50_000_001, 524_288),
                 (61_440_000, 524_288),
+                (61_440_001, 1_048_576),
+                (122_880_000, 1_048_576),
             ):
                 self.assertEqual(rec(rate), expected, rate)
 

@@ -12,10 +12,10 @@ from omnicore_gr import Device, Sink, Source, _och
 
 
 class LoopbackAPI:
-    """Stand-in for the OCH 1.0.2 ABI with deterministic RX, backpressure, and a gap."""
+    """Stand-in for the OCH 1.1.1 ABI with deterministic RX, backpressure, and a gap."""
     def __init__(self):
-        self.version_str = "1.0.2"
-        self.version_tuple = (1, 0, 2)
+        self.version_str = "1.1.1"
+        self.version_tuple = (1, 1, 1)
         self.open_count = self.close_count = 0
         self.destroyed, self.started = [], []
         self.configs, self.tx, self.tx_flags, self.tx_times = [], [], [], []
@@ -269,6 +269,7 @@ class StreamingTest(unittest.TestCase):
             (20_000_000, 131_072),
             (47_000_000, 262_144),
             (61_440_000, 524_288),
+            (122_880_000, 1_048_576),
         ):
             graph = gr.top_block()
             rx = Source(mask=1, sample_rate=rate, graph=graph)

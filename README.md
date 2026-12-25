@@ -12,7 +12,7 @@
 
 - **免编译 `pip` 即装即用**：纯 Python + `ctypes`，不链接 `libgnuradio-runtime`，不会因 GNU Radio 小版本或 Boost 升级而需要重新编译，特别适合 Windows（radioconda）与多环境部署。
 - **单板自动合并配置**：在同一流图中同时使用 `OmniCore Source` 和 `OmniCore Sink` 且指向同一序列号（或均留空）时，自动合并 `rx_mask`、`tx_mask` 并共用一个 USB 设备句柄，无需在设备参数中手动预设掩码。
-- **原生覆盖 OCH 高级特性**：支持 `tx_time` / `tx_sob` / `tx_eob` 硬件定时突发发射、定时/定长接收、标准 PMT `command` 消息端口（兼容 dict 与 `(key . value)` pair）、10 MHz 参考/外部 LO/DC-IQ 校正控制、**硬件快速跳频**（`hop_prepare`/`hop_arm`/`hop_set_timing`/`hop_stop`）与 **多板同步**（`multi_sync`）。
+- **原生覆盖 OCH 高级特性**：支持全通道模式 `8-bit` / `12-bit` USB IQ、`122.88 MS/s` 单通道 `1R1T` 超频、`tx_time` / `tx_sob` / `tx_eob` 硬件定时突发发射、定时/定长接收、标准 PMT `command` 消息端口（兼容 dict 与 `(key . value)` pair）、10 MHz 参考/外部 LO/DC-IQ 校正控制、**UHSIF 自动时序校准**（`uhsif_train`）、**硬件快速跳频**（`hop_prepare`/`hop_arm`/`hop_set_timing`/`hop_stop`）与 **多板同步**（`multi_sync`）。
 
 ---
 
@@ -49,8 +49,8 @@
 | **GNU Radio** | **3.10.x**（主力支持）、**3.9.x**（兼容） | 不支持 3.7（Python 2 / XML）及 GNU Radio 4.0（GR4 请使用 OCH `bindings/soapy`） |
 | **Python** | **64 位 Python ≥ 3.8**（与 GNU Radio 同一解释器） | 启动时强制检查 64 位指针 |
 | **Python 依赖** | `numpy` | 无其他第三方依赖；GRC 使用 GNU Radio 自带环境 |
-| **OmniCore Host (OCH)** | **≥ 0.7.0（推荐 1.0.2+，ABI 1）** | 1.0.2 修复了成帧 RX 环形块对齐（消除 ~16.76 s 周期锯齿卡顿） |
-| **板端固件** | **Zynq 固件 ≥ v2026.11.07** | 硬件跳频需要 `hop=1`，多板同步需要 `sync=1` |
+| **OmniCore Host (OCH)** | **≥ 0.7.0（推荐 1.1.1+，ABI 1）** | 1.1.0+ 支持全模式 8-bit USB IQ 与 122.88 MS/s `1R1T` 超频；1.1.1 在超频下保持宽带模拟 BBF |
+| **板端固件** | **Zynq 固件 ≥ v2026.11.07（推荐 v2026.12.25.1+）** | 全模式 8-bit 与 `122.88 MS/s` 超频需 `iq8_all_modes=1`、`overclock_122m=1`；跳频需 `hop=1`，同步需 `sync=1` |
 
 ---
 
@@ -58,12 +58,12 @@
 
 ### 第一步：安装并验证 OmniCore Host（OCH）
 
-从 [OmniCore-SDR-Host Releases](https://github.com/Liren66/OmniCore-SDR-Host/releases) 下载并安装对应平台的最新 OCH 运行库（推荐 `1.0.2+`）：
+从 [OmniCore-SDR-Host Releases](https://github.com/Liren66/OmniCore-SDR-Host/releases) 下载并安装对应平台的最新 OCH 运行库（推荐 `1.1.1+`）：
 
 <details>
 <summary><b>Windows x64（安装向导 + libusbK 驱动）</b></summary>
 
-1. 运行 `OmniCoreHost-1.0.2-win64-setup.exe`（默认安装至 `C:\Program Files\OmniCore Host` 并加入 `PATH`）。
+1. 运行 `OmniCoreHost-1.1.1-win64-setup.exe`（默认安装至 `C:\Program Files\OmniCore Host` 并加入 `PATH`）。
 2. 在普通或管理员终端确认驱动与设备识别：
 
 ```console
@@ -80,10 +80,10 @@ och info
 <summary><b>Linux x86_64（/opt/omnicore + udev 规则）</b></summary>
 
 ```bash
-tar -xzf OmniCoreHost-1.0.2-linux-x86_64.tar.gz
-sudo mkdir -p /opt/omnicore && sudo mv OmniCoreHost-linux /opt/omnicore/1.0.2
-sudo ln -sfn /opt/omnicore/1.0.2/bin/och /usr/local/bin/och
-sudo install -m 0644 /opt/omnicore/1.0.2/share/omnicore/60-omnicore.rules /etc/udev/rules.d/
+tar -xzf OmniCoreHost-1.1.1-linux-x86_64.tar.gz
+sudo mkdir -p /opt/omnicore && sudo mv OmniCoreHost-linux /opt/omnicore/1.1.1
+sudo ln -sfn /opt/omnicore/1.1.1/bin/och /usr/local/bin/och
+sudo install -m 0644 /opt/omnicore/1.1.1/share/omnicore/60-omnicore.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
 och find
 ```
@@ -96,10 +96,10 @@ och find
 <summary><b>macOS 12+（通用二进制）</b></summary>
 
 ```bash
-tar -xzf OmniCoreHost-1.0.2-macos-universal.tar.gz
+tar -xzf OmniCoreHost-1.1.1-macos-universal.tar.gz
 xattr -dr com.apple.quarantine OmniCoreHost-macos
-sudo mkdir -p /opt/omnicore && sudo mv OmniCoreHost-macos /opt/omnicore/1.0.2
-sudo ln -sfn /opt/omnicore/1.0.2/bin/och /usr/local/bin/och
+sudo mkdir -p /opt/omnicore && sudo mv OmniCoreHost-macos /opt/omnicore/1.1.1
+sudo ln -sfn /opt/omnicore/1.1.1/bin/och /usr/local/bin/och
 och find
 ```
 
@@ -119,7 +119,7 @@ och find
    在 **RadioConda Prompt** 中复制并运行：
 
    ```bat
-   python -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.3/omnicore_gr-0.3.3-py3-none-any.whl
+   python -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.4.0/omnicore_gr-0.4.0-py3-none-any.whl
    ```
 
 3. **查看本机的 GRC 模块路径**
@@ -168,7 +168,7 @@ och find
 
    ```bash
    python3 -m pip install --user --break-system-packages --no-deps \
-     https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.3/omnicore_gr-0.3.3-py3-none-any.whl
+     https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.4.0/omnicore_gr-0.4.0-py3-none-any.whl
    ```
 
 2. **验证安装与动态库加载**
@@ -197,11 +197,11 @@ och find
   ```bash
   python3 -m venv --system-site-packages ~/omnicore-gr-venv
   ~/omnicore-gr-venv/bin/pip install --no-deps \
-    https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.3/omnicore_gr-0.3.3-py3-none-any.whl
+    https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.4.0/omnicore_gr-0.4.0-py3-none-any.whl
   ```
 - **macOS（Homebrew / conda）**：先激活装有 `gnuradio` 的 Python/conda 环境，再运行：
   ```bash
-  python3 -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.3.3/omnicore_gr-0.3.3-py3-none-any.whl
+  python3 -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.4.0/omnicore_gr-0.4.0-py3-none-any.whl
   ```
   并在 `~/.zshrc` 中按 Linux 第 3 步导出 `GRC_BLOCKS_PATH`（若使用 conda 版 GNU Radio，同样建议用 `conda env config vars set` 配置）。
 
@@ -250,7 +250,7 @@ och find
 
 ## 内置 GRC 与 Python 例程一览
 
-工程的 `examples/` 目录提供 6 个可直接用 `grcc` 编译或在 GRC 中打开运行的 `.grc` 流图，以及 2 个命令行校验脚本：
+工程的 `examples/` 目录提供 7 个可直接用 `grcc` 编译或在 GRC 中打开运行的 `.grc` 流图，以及 2 个命令行校验脚本：
 
 | 文件 | 通道 / 采样率 | 功能与演示要点 |
 | --- | --- | --- |
@@ -259,8 +259,9 @@ och find
 | [fm_receiver.grc](examples/fm_receiver.grc) | 1R / 2.5 MS/s | 实用 WBFM 调频广播接收机（默认 101.7 MHz）：低通抽取 → WBFM 鉴频 → 重采样 48 kHz 音频输出与波形显示 |
 | [rx_wideband_24g.grc](examples/rx_wideband_24g.grc) | 1R / 40 MS/s | 2.4 GHz ISM 宽带实时频谱 + 瀑布图，演示通过 `QT GUI Message Edit Box` 向 `command` 端口发 PMT 消息动态改频/改增益 |
 | [duplex_loopback.grc](examples/duplex_loopback.grc) | 1T1R / 4 MS/s | 同板全双工示例（1 GHz，TX 发射 250 kHz 单音，RX 观测回环频谱）；**默认 TX 衰减 89.75 dB，请在接好 30+ dB 衰减器回环后再调低衰减** |
+| [timed_duplex_sync.grc](examples/timed_duplex_sync.grc) | 1T1R / 4 MS/s | 同板硬件时间同步验证流图（定时 RX + `omnicore_tx_ticks` 定时 Zadoff-Chu 突发发射与匹配滤波样点延迟监测，支持射频线缆回环与 `bist_digital` 内部数字回环） |
 | [tx_tone.grc](examples/tx_tone.grc) | 1T / 4 MS/s | 无界面有限长发射例程（TX1 发射 1 秒 100 kHz 测试音，默认 LO 1 GHz、衰减 89.75 dB） |
-| [rx_check.py](examples/rx_check.py) | 1R/2R / 4 MS/s | 接板验收脚本：核验有限样点数、数值有限性及双路首样点硬件时间戳一致性 |
+| [rx_check.py](examples/rx_check.py) | 1R/2R / 可配采样率与位宽 | 接板验收脚本：核验有限样点数、数值有限性及双路首样点硬件时间戳一致性（支持 `--rate`、`--iq-bits 8\|12`） |
 | [file_stream_check.py](examples/file_stream_check.py) | 2R(+2T) / 61.44 MS/s | Linux NVMe 满速双通道连续录盘与可选 `--tx` 回放基准脚本，打印 fsync 吞吐、时间戳连续性与溢出统计 |
 
 在命令行批量编译检查所有 `.grc` 例程：
@@ -281,8 +282,8 @@ GRC_BLOCKS_PATH=$(python3 -c "import omnicore_gr; from pathlib import Path; prin
 | 参数 | 类型 / 选项 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `serial` | 字符串 | `''` | USB 序列号；单板留空即可，多板填写 `och find` 输出 |
-| `sample_rate` | 整数（Hz） | `4000000` | 采样率，范围 `2,083,334 .. 61,440,000` Hz（见下方说明） |
-| `iq_bits` | `12` / `8` | `12` | USB 线格式；`8` bit 模式要求双路收发同时开启（`mask=3`） |
+| `sample_rate` | 整数（Hz） | `4000000` | 标准采样率 `2,083,334 .. 61,440,000` Hz；单通道 `1R1T` 超频最高 `122,880,000` Hz（需 OCH ≥ 1.1.1 与 `overclock_122m=1` 固件） |
+| `iq_bits` | `12` / `8` | `12` | USB 线格式；OCH 1.1.0+ 与 `iq8_all_modes=1` 固件下全通道模式均支持对称舍入 `8-bit` IQ（旧版固件限 `2T2R`） |
 | `mask` | `1` / `2` / `3` | `1` | 通道选择：RX1、RX2、或双通道 RX1+RX2 |
 | `frequency` | 整数（Hz） | `100000000` | RX 本振频率，`70 MHz .. 6 GHz`（支持运行中回调/消息更新） |
 | `bandwidth` | 整数（Hz） | `3000000` | 模拟射频带宽，`200 kHz .. 56 MHz`（支持运行中更新） |
@@ -477,7 +478,10 @@ print(results)
 
 ## 运行机制与边界细节
 
-- **默认关闭 FIR 与采样率下限**：OCH 0.9.0+ 在首次配置时默认关闭 AD9361 硬件 FIR（`fir_enable=0,0`），此时硬件最低采样率为 **`2,083,334` Hz**（推荐 **`≥ 2.5 MS/s`**），最高 **`61.44 MS/s`**。
+- **默认关闭 FIR、采样率范围与 `122.88 MS/s` `1R1T` 超频**：
+  - OCH 0.9.0+ 在首次配置时默认关闭 AD9361 硬件 FIR（`fir_enable=0,0`），此时硬件最低采样率为 **`2,083,334` Hz**（推荐 **`≥ 2.5 MS/s`**），双通道 `2R2T` 最高 **`61.44 MS/s`**。
+  - **单通道 `1R1T` 超频（`> 61.44 .. 122.88 MS/s`）**：在 OCH **1.1.1+** 与固件 **v2026.12.25.1+**（`overclock_122m=1`）下，当收/发均不超过单通道（`mask` 为 `1` 或 `2`）时支持最高 **`122.88 MS/s`**（`1R`、`1T` `12-bit/8-bit` 及 `1T1R` `8-bit` 全双工），并自动保持 AD9361 宽带模拟基带滤波器（BBF / TIA）。
+- **全模式对称舍入 `8-bit` USB IQ**：OCH **1.1.0+** 配合固件 **v2026.12.25+**（`CH32H417_IP 0x01030003`，`iq8_all_modes=1`）在所有通道组合（`1R/1T/2R/2T/1T1R/2R1T/2T1R/2T2R`）下均支持无直流偏置（奇偶舍入）`8-bit` USB IQ，将单样点 USB 线带宽从 `3 B` 降至 `2 B`；旧版 `iq8_2t2r=1` 固件仍保持 `2T2R` 兼容。
 - **RX 增益频段限幅与 TX 衰减量化**：
   - AD9361 手动 RX 增益上限随本振频段变化：`≤ 1.3 GHz` 为 **`73 dB`**，`1.3–4 GHz` 为 **`71 dB`**，`> 4 GHz` 为 **`62 dB`**，下限 `-3 dB`。插件会在配置前自动限幅取整并打印 `WARNING`，防止 GRC 滑块或跨频段切频触发 OCH 错误停流。
   - TX 衰减自动钳位到 `[0.0, 89.75] dB` 并按 `0.25 dB` 步进量化。
@@ -495,7 +499,8 @@ print(results)
   | `≤ 10 MS/s`（`2.083..10`） | `65,536` | `512 KiB` | `6.6 .. 31.5 ms` | 窄带低延迟，避免低速下积累过久 |
   | `10 .. 32 MS/s` | `131,072` | `1 MiB` | `4.1 .. 13.1 ms` | 中宽带 12-bit 双工推荐，实测单块调度大于 OCH 192 KiB 传输单元 |
   | `32 .. 50 MS/s` | `262,144` | `2 MiB` | `5.2 .. 8.2 ms` | 兼容旧常量 `DEFAULT_BUFFER_ITEMS`，47 MS/s 2T2R 8-bit 稳跑 |
-  | `> 50 MS/s`（`50..61.44`） | `524,288` | `4 MiB` | `8.5 .. 10.5 ms` | 61.44 MS/s 满速 2T2R 双工稳跑，显著压低调度次数 |
+  | `50 .. 61.44 MS/s` | `524,288` | `4 MiB` | `8.5 .. 10.5 ms` | 61.44 MS/s 满速 2T2R 双工稳跑，显著压低调度次数 |
+  | `> 61.44 .. 122.88 MS/s`（`1R1T` 超频） | `1,048,576` | `8 MiB` | `8.5 .. 17.1 ms` | 122.88 MS/s 单通道超频与 8-bit 1T1R 双工保持 ~8.5 ms 缓冲深度 |
 
   - `Source` 在初始化时自动设置自身输出端口缓冲；
   - `Sink`（当传入 `graph=self` 时，GRC 会自动传入）会在 `connect()` 时自动检查**直连上游块**的输出缓冲，未手工设置时按上表放大并打印 `[TX BUFFER]` 日志；
@@ -541,7 +546,7 @@ python3 examples/file_stream_check.py /path/to/nvme_dir --format cf32
 | `Expected 64-bit OmniCore Host >= 0.7.0` | 运行的 Python 不是 64 位，或系统加载了旧版 0.6.x OCH 动态库 |
 | Linux / macOS 下 GRC 找不到 OmniCore Source / Sink | 检查 `~/.bashrc`（或 `~/.zshrc`）是否已正确导出 `GRC_BLOCKS_PATH`，或先用 `omnicore-grc` 启动 |
 | 全双工报 `Use at most one Source and one Sink` 或采样率冲突 | 同一流图共板收发时，两个块必须使用相同的 `sample_rate`、`iq_bits` 与 `serial`；同一进程多流图需传 `graph=tb` |
-| `8-bit USB IQ` 报错 | 8 位线格式要求 `mask=3` 且 Source 与 Sink 同时配置双通道 |
+| `8-bit USB IQ` 或 `> 61.44 MS/s` 超频报错 | 非 `2T2R` 下的 `8-bit` 模式与 `> 61.44..122.88 MS/s` 单通道（`mask=1/2`）超频均需升级至 **OCH ≥ 1.1.1** 与固件 **v2026.12.25.1+**（或 Linux 镜像 **v1.5.1+**） |
 | Windows `och find` 找不到板卡 | 运行 `och-driver check`，需要时以管理员执行 `och-driver install` |
 
 ---

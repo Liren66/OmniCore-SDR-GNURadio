@@ -40,8 +40,10 @@ _LOGGER = _configure_logger()
 
 # AD9361 limits matching OmniCore Host bindings/common/Mapping.hpp & configuration.cpp.
 # OCH 0.9.0+ disables the AD9361 FIR by default, giving ~2.083 MSPS minimum rate.
+# OCH 1.1.0+ supports single-channel 1R1T overclock above 61.44 MSPS up to 122.88 MSPS.
 MIN_SAMPLE_RATE = 2_083_334
-MAX_SAMPLE_RATE = 61_440_000
+MAX_STANDARD_SAMPLE_RATE = 61_440_000
+MAX_SAMPLE_RATE = 122_880_000
 MIN_FREQUENCY = 70_000_000
 MAX_FREQUENCY = 6_000_000_000
 MIN_BANDWIDTH = 200_000
@@ -242,6 +244,11 @@ class Device:
         with self._lock:
             if self._handle or block.direction in self._blocks:
                 raise ValueError("Use at most one Source and one Sink per OmniCore Device")
+            if self.sample_rate > MAX_STANDARD_SAMPLE_RATE and getattr(block, "mask", 1) == 3:
+                raise ValueError(
+                    f"Sample rates above {MAX_STANDARD_SAMPLE_RATE} Hz (up to {MAX_SAMPLE_RATE} Hz) "
+                    "require single-channel 1R1T mode (mask 1 or 2, not 3)"
+                )
             self._blocks[block.direction] = block
 
     def _reconfigure_reasons(self, new_cfg):
@@ -286,6 +293,23 @@ class Device:
         cfg.rx_mask = cfg.tx_mask = 0
         for block in self._blocks.values():
             block.apply_config(cfg)
+        if cfg.sample_rate > MAX_STANDARD_SAMPLE_RATE:
+            if cfg.rx_mask == 3 or cfg.tx_mask == 3:
+                raise ValueError(
+                    f"Sample rates above {MAX_STANDARD_SAMPLE_RATE} Hz (up to {MAX_SAMPLE_RATE} Hz) "
+                    "require single-channel 1R1T mode (mask 1 or 2, not 3)"
+                )
+            if getattr(self.api, "version_tuple", (1, 1, 0)) < (1, 1, 0):
+                raise RuntimeError(
+                    f"Sample rates above 61.44 MS/s require OmniCore Host >= 1.1.0 and overclock_122m=1 firmware "
+                    f"(found OCH {getattr(self.api, 'version_str', 'unknown')})"
+                )
+        if cfg.usb_iq_bits == 8 and (cfg.rx_mask != 3 or cfg.tx_mask != 3):
+            if getattr(self.api, "version_tuple", (1, 1, 0)) < (1, 1, 0):
+                raise RuntimeError(
+                    f"8-bit USB IQ on non-2T2R channel modes requires OmniCore Host >= 1.1.0 and iq8_all_modes=1 "
+                    f"firmware (found OCH {getattr(self.api, 'version_str', 'unknown')})"
+                )
         reasons = self._reconfigure_reasons(cfg)
 
         def apply():
@@ -446,6 +470,11 @@ class Device:
         if not MIN_SAMPLE_RATE <= rate <= MAX_SAMPLE_RATE:
             raise ValueError(f"Sample rate must be in {MIN_SAMPLE_RATE}..{MAX_SAMPLE_RATE} Hz")
         with self._lock:
+            if rate > MAX_STANDARD_SAMPLE_RATE and any(getattr(b, "mask", 1) == 3 for b in self._blocks.values()):
+                raise ValueError(
+                    f"Sample rates above {MAX_STANDARD_SAMPLE_RATE} Hz (up to {MAX_SAMPLE_RATE} Hz) "
+                    "require single-channel 1R1T mode (mask 1 or 2, not 3)"
+                )
             previous, self.sample_rate = self.sample_rate, rate
             if self._handle and previous != rate:
                 try:
@@ -854,6 +883,141 @@ class Device:
             st = _och.HopStatus(struct_size=C.sizeof(_och.HopStatus))
             self.api.check(self.api.hop_stop(h, C.byref(st)), "hop_stop")
             return _struct_to_dict(st)
+
+    # --- Raw SDK Command, Diagnostics & UHSIF Auto-Training (OCH >= 1.0.1) ---
+
+    def _require_optional(self, fn_name, min_ver):
+        fn = getattr(self.api, fn_name, None)
+        if fn is None:
+            raise RuntimeError(
+                f"och_{fn_name} requires OmniCore Host >= {min_ver} (found {self.api.version_str})"
+            )
+        return fn
+
+    def command(self, text, timeout_ms=5000, capacity=4096):
+        """Send a raw SDK query or command (mutations require no active streams)."""
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("command", "0.7.0")
+            raw_cmd = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+            buf = C.create_string_buffer(max(64, int(capacity)))
+            self.api.check(fn(h, raw_cmd, buf, len(buf), int(timeout_ms)), f"command({text})")
+            return buf.value.decode("utf-8", errors="replace").strip()
+
+    def get_clock(self):
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("get_clock", "0.7.0")
+            cfg = _och.ClockConfig(struct_size=C.sizeof(_och.ClockConfig))
+            self.api.check(fn(h, C.byref(cfg)), "get_clock")
+            return _struct_to_dict(cfg)
+
+    def get_fir(self, direction="rx"):
+        dir_val = direction if isinstance(direction, int) else (
+            _och.TX if str(direction).strip().lower() == "tx" else _och.RX
+        )
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("get_fir", "0.7.0")
+            cfg = _och.FirConfig(struct_size=C.sizeof(_och.FirConfig))
+            self.api.check(fn(h, int(dir_val), C.byref(cfg)), "get_fir")
+            return _struct_to_dict(cfg)
+
+    def set_fir_enabled(self, rx_enabled, tx_enabled):
+        rx_val, tx_val = (1 if rx_enabled else 0), (1 if tx_enabled else 0)
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("set_fir_enabled", "0.7.0")
+            self._apply_live_option(
+                True,
+                f"fir_enabled=({rx_val},{tx_val})",
+                lambda: self.api.check(fn(h, rx_val, tx_val), "set_fir_enabled"),
+            )
+
+    def get_rx_rssi(self):
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("get_rx_rssi", "0.7.0")
+            st = _och.RxRssi(struct_size=C.sizeof(_och.RxRssi))
+            self.api.check(fn(h, C.byref(st)), "get_rx_rssi")
+            return _struct_to_dict(st)
+
+    def set_rx_rssi_enabled(self, enabled):
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("set_rx_rssi_enabled", "0.7.0")
+            self.api.check(fn(h, 1 if enabled else 0), "set_rx_rssi_enabled")
+
+    def get_pps_status(self):
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("get_pps_status", "0.7.0")
+            st = _och.PpsStatus(struct_size=C.sizeof(_och.PpsStatus))
+            self.api.check(fn(h, C.byref(st)), "get_pps_status")
+            return _struct_to_dict(st)
+
+    def get_vcxo_status(self):
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("get_vcxo_status", "0.7.0")
+            st = _och.VcxoStatus(struct_size=C.sizeof(_och.VcxoStatus))
+            self.api.check(fn(h, C.byref(st)), "get_vcxo_status")
+            return _struct_to_dict(st)
+
+    def get_power_status(self, timeout_ms=200):
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("get_power_status", "0.7.0")
+            st = _och.PowerStatus(struct_size=C.sizeof(_och.PowerStatus))
+            self.api.check(fn(h, C.byref(st), int(timeout_ms)), "get_power_status")
+            return _struct_to_dict(st)
+
+    def get_core_temperature(self):
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("get_core_temperature", "0.7.0")
+            st = _och.CoreTemperature(struct_size=C.sizeof(_och.CoreTemperature))
+            self.api.check(fn(h, C.byref(st)), "get_core_temperature")
+            return _struct_to_dict(st)
+
+    def uhsif_get_delay(self):
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("uhsif_get_delay", "1.0.1")
+            cfg = _och.UhsifDelayConfig(struct_size=C.sizeof(_och.UhsifDelayConfig))
+            self.api.check(fn(h, C.byref(cfg)), "uhsif_get_delay")
+            return _struct_to_dict(cfg)
+
+    def uhsif_reset_delay(self):
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("uhsif_reset_delay", "1.0.1")
+            self.api.check(fn(h), "uhsif_reset_delay")
+
+    def uhsif_train(self, *, per_bit=False, apply=True, keep_default_if_all_pass=True,
+                    check_rx=True, blocks_per_tap=0, verify_blocks=0, rx_verify_blocks=0):
+        """Run UHSIF IDELAYE2 link training and optional RX PRBS-32 check (OCH >= 1.0.1)."""
+        with self._lock:
+            h = self._require_handle()
+            init_fn = self._require_optional("default_uhsif_train_args", "1.0.1")
+            train_fn = self._require_optional("uhsif_train", "1.0.1")
+            args = _och.UhsifTrainArgs()
+            init_fn(C.byref(args))
+            args.per_bit = 1 if per_bit else 0
+            args.blocks_per_tap = int(blocks_per_tap)
+            args.verify_blocks = int(verify_blocks)
+            args.rx_verify_blocks = int(rx_verify_blocks)
+            flags = 0
+            if apply:
+                flags |= _och.UHSIF_TRAIN_APPLY
+            if keep_default_if_all_pass:
+                flags |= _och.UHSIF_TRAIN_KEEP_DEFAULT_IF_ALL_PASS
+            if check_rx:
+                flags |= _och.UHSIF_TRAIN_CHECK_RX
+            args.flags = flags
+            res = _och.UhsifTrainResult(struct_size=C.sizeof(_och.UhsifTrainResult))
+            self.api.check(train_fn(h, C.byref(args), C.byref(res)), "uhsif_train")
+            return _struct_to_dict(res)
 
 
 def multi_sync(devices, *, mode="chain", master_external_ref=False, mcs=True,

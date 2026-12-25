@@ -9,8 +9,8 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
-U8, U16, U32, I32, U64, I64, Size, Handle = (
-    C.c_uint8, C.c_uint16, C.c_uint32, C.c_int32, C.c_uint64, C.c_int64, C.c_size_t, C.c_void_p
+U8, U16, I16, U32, I32, U64, I64, Size, Handle = (
+    C.c_uint8, C.c_uint16, C.c_int16, C.c_uint32, C.c_int32, C.c_uint64, C.c_int64, C.c_size_t, C.c_void_p
 )
 
 ABI_VERSION = 1
@@ -117,6 +117,16 @@ HOP_MAX_DWELL_US = 100000.0
 HOP_DEFAULT_DWELL_US = 100.0
 HOP_DEFAULT_GUARD_US = 20.0
 HOP_MAX_GUARD_US = 1000.0
+
+# UHSIF IDELAYE2 automatic training constants (OCH >= 1.0.1)
+UHSIF_DATA_LANES = 32
+UHSIF_CTRL_LANES = 6
+UHSIF_TOTAL_LANES = 38
+UHSIF_TAP_COUNT = 32
+UHSIF_DEFAULT_TAP = 24
+UHSIF_TRAIN_APPLY = 1 << 0
+UHSIF_TRAIN_KEEP_DEFAULT_IF_ALL_PASS = 1 << 1
+UHSIF_TRAIN_CHECK_RX = 1 << 2
 
 
 class DeviceInfo(C.Structure):
@@ -290,6 +300,102 @@ class HopStatus(C.Structure):
     ]
 
 
+class FirConfig(C.Structure):
+    _fields_ = [
+        ("struct_size", U32), ("direction", U32), ("channel_mask", U32),
+        ("factor", U32), ("tap_count", U32), ("gain_db", I32),
+        ("enabled", U32), ("verified", U32), ("crc32", U32),
+        ("coefficients", I16 * 128), ("reserved", U32 * 7),
+    ]
+
+
+class ClockConfig(C.Structure):
+    _fields_ = [
+        ("struct_size", U32), ("reference_hz", U32),
+        ("rx_hz", U32 * 6), ("tx_hz", U32 * 6), ("reserved", U32 * 8),
+    ]
+
+
+class PpsStatus(C.Structure):
+    _fields_ = [
+        ("struct_size", U32), ("available", U32), ("enabled", U32), ("state", U32),
+        ("signal_present", U32), ("frequency_valid", U32),
+        ("nominal_hz", U32), ("measured_hz", U32), ("pulse_count", U32),
+        ("invalid_count", U32), ("age_ms", U32),
+        ("raw_counter", U32), ("hardware_timeout", U32), ("lock_known", U32),
+        ("error_ppm", C.c_double), ("locked", I32), ("reserved", U32 * 7),
+    ]
+
+
+class VcxoStatus(C.Structure):
+    _fields_ = [
+        ("struct_size", U32), ("requested_mode", U32), ("applied_mode", U32), ("pending", U32),
+        ("error", I32),
+        ("pll_enabled", U32), ("bridge_alive", U32), ("ack_age_ms", U32),
+        ("pa4_driving", I32), ("dac_code", I32),
+        ("state", U32), ("samples", U32), ("request_id", U32), ("locked", I32),
+        ("k_ppb_per_lsb", C.c_double), ("error_ppb", C.c_double), ("phase_ns", C.c_double),
+        ("reserved", U32 * 8),
+    ]
+
+
+class PowerStatus(C.Structure):
+    _fields_ = [
+        ("struct_size", U32), ("log_endpoint_present", U32),
+        ("snapshot_valid", U32), ("conflicting_snapshots", U32),
+        ("attached_state", U32), ("current_detected", U32),
+        ("source_current_ma", I32), ("supports_3a", I32),
+        ("raw_08", U32), ("raw_09", U32), ("raw_0a", U32), ("live", U32),
+        ("reserved", U32 * 4),
+    ]
+
+
+class CoreTemperature(C.Structure):
+    _fields_ = [
+        ("struct_size", U32), ("valid", U32), ("milli_celsius", I32),
+        ("age_ms", U32), ("overtemperature", U32), ("reserved", U32 * 3),
+    ]
+
+
+class RxRssi(C.Structure):
+    _fields_ = [
+        ("struct_size", U32), ("enabled", U32), ("usb_rx_mask", U32), ("valid", U32 * 2),
+        ("rssi_db", C.c_double * 2), ("reserved", U32 * 4),
+    ]
+
+
+class UhsifDelayConfig(C.Structure):
+    _fields_ = [
+        ("struct_size", U32), ("capable", U32), ("default_tap", U32),
+        ("per_bit", U32), ("global_tap", U32),
+        ("lane_taps", U8 * 38), ("pad", U8 * 2), ("reserved", U32 * 4),
+    ]
+
+
+class UhsifTrainArgs(C.Structure):
+    _fields_ = [
+        ("struct_size", U32), ("per_bit", U32), ("blocks_per_tap", U32),
+        ("verify_blocks", U32), ("rx_verify_blocks", U32), ("flags", U32),
+        ("reserved", U32 * 6),
+    ]
+
+
+class UhsifTrainResult(C.Structure):
+    _fields_ = [
+        ("struct_size", U32), ("per_bit", U32), ("applied", U32),
+        ("verified", U32), ("kept_default", U32), ("global_pass_mask", U32),
+        ("global_min_tap", I32), ("global_max_tap", I32), ("global_selected_tap", I32),
+        ("bit_pass_mask", U32 * 32), ("bit_min_tap", I32 * 32), ("bit_max_tap", I32 * 32),
+        ("applied_taps", U8 * 38), ("pad", U8 * 2),
+        ("verify_blocks", U32), ("verify_hdr_errors", U32),
+        ("verify_word_errors", U32), ("verify_err_mask", U32),
+        ("rx_checked", U32), ("rx_passed", U32), ("rx_blocks", U32),
+        ("rx_hdr_errors", U32), ("rx_seq_errors", U32),
+        ("rx_word_errors", U32), ("rx_err_mask", U32),
+        ("elapsed_ms", U32), ("reserved", U32 * 6),
+    ]
+
+
 def parse_version(text):
     """Parse an OCH semantic version string (e.g. '1.0.2') into a 3-tuple of ints."""
     match = re.match(r"^\s*(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", str(text))
@@ -365,7 +471,7 @@ class API:
             self.lib = C.CDLL(path)
         except OSError as exc:
             raise RuntimeError(
-                f"Cannot load {path}. Install OmniCore Host (>= 0.7.0, e.g. 1.0.2) or set OMNICORE_LIBRARY. {exc}"
+                f"Cannot load {path}. Install OmniCore Host (>= 0.7.0, e.g. 1.1.1) or set OMNICORE_LIBRARY. {exc}"
             ) from exc
 
         ptr = C.POINTER
@@ -418,6 +524,19 @@ class API:
             setattr(self, name, fn)
 
         optional_specs = {
+            "command": (C.c_int, [Handle, C.c_char_p, C.c_char_p, Size, U32]),
+            "get_fir": (C.c_int, [Handle, C.c_int, ptr(FirConfig)]),
+            "set_fir": (C.c_int, [Handle, ptr(FirConfig)]),
+            "set_fir_enabled": (C.c_int, [Handle, U32, U32]),
+            "get_clock": (C.c_int, [Handle, ptr(ClockConfig)]),
+            "set_clock": (C.c_int, [Handle, ptr(ClockConfig)]),
+            "set_sample_rate": (C.c_int, [Handle, U32]),
+            "get_pps_status": (C.c_int, [Handle, ptr(PpsStatus)]),
+            "get_vcxo_status": (C.c_int, [Handle, ptr(VcxoStatus)]),
+            "get_power_status": (C.c_int, [Handle, ptr(PowerStatus), U32]),
+            "get_core_temperature": (C.c_int, [Handle, ptr(CoreTemperature)]),
+            "get_rx_rssi": (C.c_int, [Handle, ptr(RxRssi)]),
+            "set_rx_rssi_enabled": (C.c_int, [Handle, U32]),
             "default_hop_plan": (None, [ptr(HopPlan)]),
             "hop_prepare": (C.c_int, [Handle, ptr(HopPlan), ptr(HopChannel), ptr(HopChannel)]),
             "hop_arm": (C.c_int, [Handle, U64, U32, U32, U32, U32]),
@@ -426,6 +545,11 @@ class API:
             "hop_plan_set_timing": (C.c_int, [ptr(HopPlan), U32, C.c_double, C.c_double, ptr(HopTiming)]),
             "hop_set_timing": (C.c_int, [Handle, C.c_double, C.c_double, ptr(HopTiming)]),
             "hop_get_timing": (C.c_int, [Handle, ptr(HopTiming)]),
+            "default_uhsif_train_args": (None, [ptr(UhsifTrainArgs)]),
+            "uhsif_get_delay": (C.c_int, [Handle, ptr(UhsifDelayConfig)]),
+            "uhsif_set_delay": (C.c_int, [Handle, ptr(UhsifDelayConfig)]),
+            "uhsif_reset_delay": (C.c_int, [Handle]),
+            "uhsif_train": (C.c_int, [Handle, ptr(UhsifTrainArgs), ptr(UhsifTrainResult)]),
         }
         for name, (result, arguments) in optional_specs.items():
             fn = getattr(self.lib, "och_" + name, None)

@@ -17,7 +17,8 @@ BUFFER_TIERS = (
     (10_000_000, 65_536),
     (32_000_000, 131_072),
     (50_000_000, 262_144),
-    (None, 524_288),
+    (61_440_000, 524_288),
+    (None, 1_048_576),
 )
 
 
@@ -27,7 +28,7 @@ def recommended_buffer_items(sample_rate):
     for max_rate, items in BUFFER_TIERS:
         if max_rate is None or rate <= max_rate:
             return items
-    return 524_288
+    return 1_048_576
 
 
 def _install_tx_buffer_hook(graph, sink):

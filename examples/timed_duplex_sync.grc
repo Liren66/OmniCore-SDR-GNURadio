@@ -1,0 +1,762 @@
+options:
+  parameters:
+    author: OmniCore SDR
+    catch_exceptions: 'True'
+    category: '[GRC Hier Blocks]'
+    cmake_opt: ''
+    comment: ''
+    copyright: ''
+    description: Single-board full-duplex hardware time synchronization verifier (timed
+      RX + timed TX Zadoff-Chu matched filter)
+    gen_cmake: 'On'
+    gen_linking: dynamic
+    generate_options: qt_gui
+    hier_block_src_path: '.:'
+    id: omnicore_timed_duplex_sync
+    max_nouts: '0'
+    output_language: python
+    placement: (0,0)
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run: 'True'
+    run_command: '{python} -u {filename}'
+    run_options: prompt
+    sizing_mode: fixed
+    thread_safe_setters: ''
+    title: OmniCore Full-Duplex Timed Sync Verification (TX1 -> RX1)
+    window_size: (1280,820)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [8, 8]
+    rotation: 0
+    state: enabled
+
+blocks:
+- name: center_freq
+  id: variable
+  parameters:
+    comment: Shared RX/TX LO frequency (Hz)
+    value: '1000000000'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [320, 8]
+    rotation: 0
+    state: enabled
+- name: lead_time_s
+  id: variable
+  parameters:
+    comment: Future start lead time T0 - now (seconds, >= 0.5 s recommended)
+    value: '0.8'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [648, 8]
+    rotation: 0
+    state: enabled
+- name: loopback_mode
+  id: variable
+  parameters:
+    comment: '''rf_cable'' = TX1->30dB->RX1 coax loopback; ''bist_digital'' = AD9361
+      internal digital loopback (no cable)'
+    value: '''rf_cable'''
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [880, 8]
+    rotation: 0
+    state: enabled
+- name: period_len
+  id: variable
+  parameters:
+    comment: Sync frame period (samples); unambiguous lag range 0..period_len-1
+    value: '4096'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [432, 8]
+    rotation: 0
+    state: enabled
+- name: rx_gain
+  id: variable_qtgui_range
+  parameters:
+    comment: Manual RX1 gain (dB); AGC kept off for stable pulse amplitude
+    gui_hint: 0,1,1,1
+    label: Manual RX1 Gain (dB)
+    min_len: '200'
+    orient: QtCore.Qt.Horizontal
+    rangeType: int
+    start: '-3'
+    step: '1'
+    stop: '73'
+    value: '40'
+    widget: counter_slider
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [376, 96]
+    rotation: 0
+    state: enabled
+- name: samp_rate
+  id: variable
+  parameters:
+    comment: Shared RX/TX hardware sample rate (Hz)
+    value: '4000000'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [208, 8]
+    rotation: 0
+    state: enabled
+- name: tx_atten
+  id: variable_qtgui_range
+  parameters:
+    comment: Safe default 50 dB (use >= 30 dB external attenuator in rf_cable mode)
+    gui_hint: 0,0,1,1
+    label: TX1 Attenuation (dB)
+    min_len: '200'
+    orient: QtCore.Qt.Horizontal
+    rangeType: float
+    start: '20.0'
+    step: '0.25'
+    stop: '89.75'
+    value: '50.0'
+    widget: counter_slider
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [208, 96]
+    rotation: 0
+    state: enabled
+- name: use_pps_align
+  id: variable
+  parameters:
+    comment: True = reset time=0 on next internal 1 PPS edge; False = immediate set_time(0)
+    value: 'True'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [760, 8]
+    rotation: 0
+    state: enabled
+- name: zc_len
+  id: variable
+  parameters:
+    comment: Prime Zadoff-Chu preamble length (samples, 0 dB PAPR)
+    value: '251'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [544, 8]
+    rotation: 0
+    state: enabled
+- name: epy_block_rx
+  id: epy_block
+  parameters:
+    _source_code: "\"\"\"RX Hardware Timestamp & TX->RX Loopback Lag Verifier.\"\"\
+      \"\nimport time\nimport numpy as np\nimport pmt\nfrom gnuradio import gr\n\n\
+      \nclass blk(gr.sync_block):\n    \"\"\"Verify RX omnicore_ticks==T0 and measure\
+      \ exact TX->RX sample lag via ZC matched filter.\"\"\"\n\n    def __init__(self,\
+      \ period_len=4096, zc_len=251, samp_rate=4000000.0):\n        gr.sync_block.__init__(\n\
+      \            self,\n            name=\"RX Sync & Lag Verifier\",\n         \
+      \   in_sig=[np.complex64],\n            out_sig=[np.float32, np.float32, np.float32],\n\
+      \        )\n        self.period_len = int(period_len)\n        self.zc_len =\
+      \ int(zc_len)\n        self.samp_rate = float(samp_rate)\n        self.set_output_multiple(self.period_len)\n\
+      \n        # Matched-filter conjugate FFT of the same Zadoff-Chu sequence (u=7).\n\
+      \        n = np.arange(self.zc_len, dtype=np.float64)\n        zc = np.exp(-1j\
+      \ * np.pi * 7.0 * n * (n + 1.0) / float(self.zc_len))\n        ref = np.zeros(self.period_len,\
+      \ dtype=np.complex64)\n        ref[:self.zc_len] = zc.astype(np.complex64)\n\
+      \        self._ref_fft_conj = np.conj(np.fft.fft(ref))\n\n        self.expected_tick\
+      \ = 0\n        self.loopback_mode = \"rf_cable\"\n        self.first_rx_tick\
+      \ = None\n        self.first_rx_offset = None\n        self.rx_tick_err = None\n\
+      \        self.late_events = 0\n        self.discontinuities = 0\n\n        self.frames_seen\
+      \ = 0\n        self.valid_frames = 0\n        self.first_lag = None\n      \
+      \  self.last_lag = -1\n        self.min_lag = None\n        self.max_lag = None\n\
+      \        self.lag_changes = 0\n        self._last_log_ts = 0.0\n        self._last_trig_ts\
+      \ = 0.0\n\n    def set_expected_tick(self, tick, actual_rate=None, mode=\"rf_cable\"\
+      ):\n        self.expected_tick = int(tick)\n        if actual_rate:\n      \
+      \      self.samp_rate = float(actual_rate)\n        self.loopback_mode = str(mode)\n\
+      \n    def _inspect_rx_tags(self, n):\n        tags = self.get_tags_in_window(0,\
+      \ 0, n)\n        if not tags:\n            return\n        base = self.nitems_read(0)\n\
+      \        by_off = {}\n        for t in tags:\n            key = pmt.symbol_to_string(t.key)\n\
+      \            by_off.setdefault(int(t.offset), {})[key] = t.value\n        for\
+      \ off in sorted(by_off):\n            d = by_off[off]\n            if \"omnicore_late\"\
+      \ in d:\n                self.late_events += 1\n                print(f\"[SYNC\
+      \ RX][WARN] omnicore_late tag at sample offset {off}!\", flush=True)\n     \
+      \       if \"omnicore_device_dropped\" in d or \"omnicore_host_dropped\" in\
+      \ d:\n                self.discontinuities += 1\n                dev_d = pmt.to_python(d.get(\"\
+      omnicore_device_dropped\", pmt.from_long(0)))\n                host_d = pmt.to_python(d.get(\"\
+      omnicore_host_dropped\", pmt.from_long(0)))\n                print(\n      \
+      \              f\"[SYNC RX][WARN] discontinuity at offset {off}: device_dropped={dev_d},\
+      \ host_dropped={host_d}\",\n                    flush=True,\n              \
+      \  )\n            if \"omnicore_ticks\" in d:\n                tick = int(pmt.to_uint64(d[\"\
+      omnicore_ticks\"]))\n                if self.first_rx_tick is None:\n      \
+      \              self.first_rx_tick = tick\n                    self.first_rx_offset\
+      \ = off\n                    self.rx_tick_err = tick - self.expected_tick if\
+      \ self.expected_tick else 0\n                    flags = int(pmt.to_long(d[\"\
+      omnicore_flags\"])) if \"omnicore_flags\" in d else 0\n                    verdict\
+      \ = \"PASS\" if (off == 0 and self.rx_tick_err == 0 and self.late_events ==\
+      \ 0) else \"CHECK\"\n                    print(\n                        f\"\
+      [SYNC RX] {verdict} | offset={off} | first_rx_tick={tick} | \"\n           \
+      \             f\"expected_T0={self.expected_tick} | rx_tick_err={self.rx_tick_err:+d}\
+      \ ticks | flags=0x{flags:x}\",\n                        flush=True,\n      \
+      \              )\n\n    def work(self, input_items, output_items):\n       \
+      \ inp = input_items[0]\n        out_env = output_items[0]\n        out_corr\
+      \ = output_items[1]\n        out_lag = output_items[2]\n        n = len(inp)\n\
+      \        p = self.period_len\n        m = n // p\n        if m == 0:\n     \
+      \       return 0\n        used = m * p\n\n        self._inspect_rx_tags(used)\n\
+      \n        frames = inp[:used].reshape(m, p)\n        # Remove per-frame DC before\
+      \ matched filtering so LO leakage never biases correlation.\n        frames_ac\
+      \ = frames - np.mean(frames, axis=1, keepdims=True)\n        corr = np.abs(np.fft.ifft(np.fft.fft(frames_ac,\
+      \ axis=1) * self._ref_fft_conj, axis=1))\n        peaks = np.argmax(corr, axis=1)\n\
+      \        peak_vals = corr[np.arange(m), peaks]\n        med_vals = np.median(corr,\
+      \ axis=1) + 1e-12\n        ratios = peak_vals / med_vals\n\n        # Normalize\
+      \ correlation trace to [0, 1] per frame for clean Time Sink display.\n     \
+      \   corr_norm = corr / (peak_vals[:, None] + 1e-12)\n        out_env[:used]\
+      \ = np.abs(frames).ravel().astype(np.float32)\n        out_corr[:used] = corr_norm.ravel().astype(np.float32)\n\
+      \n        lag_out = np.full((m, p), -1.0, dtype=np.float32)\n        for i in\
+      \ range(m):\n            self.frames_seen += 1\n            if ratios[i] >=\
+      \ 5.0:\n                lag = int(peaks[i])\n                self.valid_frames\
+      \ += 1\n                if self.first_lag is None:\n                    self.first_lag\
+      \ = lag\n                    self.min_lag = lag\n                    self.max_lag\
+      \ = lag\n                else:\n                    if lag != self.last_lag\
+      \ and self.last_lag >= 0:\n                        self.lag_changes += 1\n \
+      \                   if lag < self.min_lag:\n                        self.min_lag\
+      \ = lag\n                    if lag > self.max_lag:\n                      \
+      \  self.max_lag = lag\n                self.last_lag = lag\n               \
+      \ lag_out[i, :] = float(lag)\n            else:\n                lag_out[i,\
+      \ :] = -1.0\n        out_lag[:used] = lag_out.ravel()\n\n        now_ts = time.monotonic()\n\
+      \        # Emit one period-aligned trigger tag every ~0.1 s so QT GUI Time Sink\
+      \ locks to sample%4096==0.\n        if now_ts - self._last_trig_ts >= 0.1:\n\
+      \            self.add_item_tag(0, self.nitems_written(0), pmt.intern(\"sync_frame\"\
+      ), pmt.PMT_T)\n            self._last_trig_ts = now_ts\n\n        if self._last_log_ts\
+      \ == 0.0 or (now_ts - self._last_log_ts >= 1.0):\n            self._last_log_ts\
+      \ = now_ts\n            last_ratio = float(ratios[-1])\n            if last_ratio\
+      \ >= 5.0:\n                pk = int(peaks[-1])\n                c_row = corr[-1]\n\
+      \                y0 = float(c_row[(pk - 1) % p])\n                y1 = float(c_row[pk])\n\
+      \                y2 = float(c_row[(pk + 1) % p])\n                den = y0 -\
+      \ 2.0 * y1 + y2\n                frac = 0.5 * (y0 - y2) / den if abs(den) >\
+      \ 1e-12 else 0.0\n                lag_us = (pk + frac) * 1e6 / self.samp_rate\n\
+      \                status = \"LOCKED\" if self.min_lag == self.max_lag else \"\
+      DRIFT\"\n                print(\n                    f\"[SYNC LAG] mode={self.loopback_mode}\
+      \ | frames={self.frames_seen} | \"\n                    f\"rx_tick_err={self.rx_tick_err}\
+      \ | lag={pk} samples (frac={frac:+.3f}, {lag_us:.3f} us) | \"\n            \
+      \        f\"peak/med={last_ratio:.1f}x | {status} (min={self.min_lag}, max={self.max_lag},\
+      \ changes={self.lag_changes})\",\n                    flush=True,\n        \
+      \        )\n            else:\n                print(\n                    f\"\
+      [SYNC LAG] mode={self.loopback_mode} | frames={self.frames_seen} | \"\n    \
+      \                f\"WEAK SIGNAL (peak/med={last_ratio:.1f}x < 5.0x) - check\
+      \ TX1->30dB->RX1 cable, lower tx_atten, or set loopback_mode='bist_digital'\"\
+      ,\n                    flush=True,\n                )\n        return used\n\
+      \n    def print_final_summary(self, rx_stats=None, tx_stats=None):\n       \
+      \ rx_s = rx_stats or {}\n        tx_s = tx_stats or {}\n        print(\"=\"\
+      \ * 72, flush=True)\n        print(\n            f\"[SYNC SUMMARY] mode={self.loopback_mode}\
+      \ | expected_T0={self.expected_tick} | \"\n            f\"first_rx_tick={self.first_rx_tick}\
+      \ (err={self.rx_tick_err}) | \"\n            f\"valid_frames={self.valid_frames}/{self.frames_seen}\"\
+      ,\n            flush=True,\n        )\n        print(\n            f\"[SYNC\
+      \ SUMMARY] TX->RX lag: first={self.first_lag}, min={self.min_lag}, \"\n    \
+      \        f\"max={self.max_lag}, changes={self.lag_changes} | \"\n          \
+      \  f\"rx_late={self.late_events}, rx_discont={self.discontinuities}\",\n   \
+      \         flush=True,\n        )\n        print(\n            f\"[SYNC SUMMARY]\
+      \ RX dev_ovf={rx_s.get('device_overflows', 0)}, host_drop={rx_s.get('host_dropped_samples',\
+      \ 0)} | \"\n            f\"TX dev_udf={tx_s.get('device_underflows', 0)}, host_starve={tx_s.get('tx_starvation_events',\
+      \ 0)}\",\n            flush=True,\n        )\n        print(\"=\" * 72, flush=True)\n"
+    affinity: ''
+    alias: ''
+    comment: Verifies omnicore_ticks==T0 and computes exact TX->RX sample lag
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    period_len: period_len
+    samp_rate: samp_rate
+    zc_len: zc_len
+  states:
+    _io_cache: ('RX Sync & Lag Verifier', 'blk', [('period_len', '4096'), ('zc_len',
+      '251'), ('samp_rate', '4000000.0')], [('0', 'complex', 1)], [('0', 'float',
+      1), ('1', 'float', 1), ('2', 'float', 1)], 'Verify RX omnicore_ticks==T0 and
+      measure exact TX->RX sample lag via ZC matched filter.', ['period_len', 'samp_rate',
+      'zc_len'])
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [840, 260]
+    rotation: 0
+    state: enabled
+- name: epy_block_tx
+  id: epy_block
+  parameters:
+    _source_code: "\"\"\"Timed Zadoff-Chu Sync Waveform Generator for OmniCore Sink.\"\
+      \"\"\nimport numpy as np\nimport pmt\nfrom gnuradio import gr\n\n\nclass blk(gr.sync_block):\n\
+      \    \"\"\"Emit periodic Zadoff-Chu bursts and tag sample 0 with omnicore_tx_ticks.\"\
+      \"\"\n\n    def __init__(self, period_len=4096, zc_len=251, amp=0.35):\n   \
+      \     gr.sync_block.__init__(\n            self,\n            name=\"Timed ZC\
+      \ Sync TX\",\n            in_sig=None,\n            out_sig=[np.complex64],\n\
+      \        )\n        self.period_len = int(period_len)\n        self.zc_len =\
+      \ int(zc_len)\n        self.amp = float(amp)\n        self.start_tick = 0\n\
+      \        self._tagged = False\n        self._pos = 0\n\n        # Prime-length\
+      \ Zadoff-Chu sequence (root u=7): 0 dB PAPR, sharp autocorrelation peak.\n \
+      \       n = np.arange(self.zc_len, dtype=np.float64)\n        zc = np.exp(-1j\
+      \ * np.pi * 7.0 * n * (n + 1.0) / float(self.zc_len))\n        self._frame =\
+      \ np.zeros(self.period_len, dtype=np.complex64)\n        self._frame[:self.zc_len]\
+      \ = (self.amp * zc).astype(np.complex64)\n\n    def set_start_tick(self, tick):\n\
+      \        self.start_tick = int(tick)\n        self._tagged = False\n\n    def\
+      \ work(self, input_items, output_items):\n        out = output_items[0]\n  \
+      \      n = len(out)\n        if not self._tagged and self.start_tick > 0:\n\
+      \            self.add_item_tag(\n                0,\n                self.nitems_written(0),\n\
+      \                pmt.intern(\"omnicore_tx_ticks\"),\n                pmt.from_uint64(self.start_tick),\n\
+      \            )\n            self._tagged = True\n            print(\n      \
+      \          f\"[SYNC TX] attached omnicore_tx_ticks={self.start_tick} at sample\
+      \ offset {self.nitems_written(0)}\",\n                flush=True,\n        \
+      \    )\n\n        # Fast periodic fill using precomputed frame template.\n \
+      \       p = self.period_len\n        pos = self._pos\n        first = min(n,\
+      \ p - pos)\n        out[:first] = self._frame[pos:pos + first]\n        rem\
+      \ = n - first\n        if rem:\n            full, tail = divmod(rem, p)\n  \
+      \          idx = first\n            if full:\n                out[idx:idx +\
+      \ full * p] = np.tile(self._frame, full)\n                idx += full * p\n\
+      \            if tail:\n                out[idx:] = self._frame[:tail]\n    \
+      \    self._pos = (pos + n) % p\n        return n\n"
+    affinity: ''
+    alias: ''
+    amp: '0.35'
+    comment: Generates periodic ZC bursts and attaches omnicore_tx_ticks=T0 at sample
+      0
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    period_len: period_len
+    zc_len: zc_len
+  states:
+    _io_cache: ('Timed ZC Sync TX', 'blk', [('period_len', '4096'), ('zc_len', '251'),
+      ('amp', '0.35')], [], [('0', 'complex', 1)], 'Emit periodic Zadoff-Chu bursts
+      and tag sample 0 with omnicore_tx_ticks.', ['amp', 'period_len', 'zc_len'])
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [16, 284]
+    rotation: 0
+    state: enabled
+- name: note_0
+  id: note
+  parameters:
+    alias: ''
+    comment: "\u4F7F\u7528\u8BF4\u660E / Usage:\n1. \u5916\u90E8\u5C04\u9891\u56DE\
+      \u73AF (loopback_mode='rf_cable'): \u7528\u540C\u8F74\u7EBF+\u81F3\u5C1130dB\u8870\
+      \u51CF\u5668\u8FDE\u63A5 TX1 -> RX1\u3002\n2. \u6570\u5B57\u63A5\u53E3\u56DE\
+      \u73AF (loopback_mode='bist_digital'): \u65E0\u9700\u5C04\u9891\u7EBF\u7F06\uFF0C\
+      \u901A\u8FC7 AD9361 bist_loopback=1 \u9694\u79BB\u9A8C\u8BC1\u7EAF\u6570\u5B57\
+      /FPGA\u65F6\u95F4\u4E00\u81F4\u6027\u3002\n3. \u70B9\u51FB\u8FD0\u884C\u540E\
+      \u4F1A\u5148\u521D\u59CB\u5316\u786C\u4EF6\u65F6\u95F4\u5E76\u8BBE\u5B9A\u7EDF\
+      \u4E00\u672A\u6765\u65F6\u523B T0\uFF0C\u540C\u65F6\u542F\u52A8\u5B9A\u65F6\
+      \ RX \u4E0E\u5E26 omnicore_tx_ticks=T0 \u6807\u7B7E\u7684\u5B9A\u65F6 TX\u3002\
+      \n4. \u591A\u6B21\u5173\u95ED\u5E76\u91CD\u65B0\u542F\u52A8\u6D41\u56FE\uFF0C\
+      \u89C2\u5BDF GRC \u63A7\u5236\u53F0 [SYNC RX] \u7684 rx_tick_err\uFF08\u5E94\
+      \u6052\u4E3A 0\uFF09\u4E0E [SYNC LAG] \u7684 lag\uFF08\u5E94\u8DE8\u542F\u52A8\
+      \u4FDD\u6301\u7A33\u5B9A\uFF09\u3002\n"
+    note: Timed Full-Duplex Sync Verification Guide
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [544, 96]
+    rotation: 0
+    state: enabled
+- name: omnicore_sink_0
+  id: omnicore_sink
+  parameters:
+    affinity: ''
+    alias: ''
+    attenuation1: tx_atten
+    attenuation2: '89.75'
+    bandwidth: int(min(samp_rate, 56000000))
+    comment: Timed TX Sink (reads omnicore_tx_ticks tag on sample 0)
+    frequency: center_freq
+    host_buffer_bytes: '0'
+    iq_bits: '12'
+    lo_source: '''internal'''
+    mask: '1'
+    reference_source: '''internal'''
+    sample_rate: samp_rate
+    serial: ''''''
+    time_source: '''internal'''
+    transfer_bytes: '0'
+    usb_queue_depth: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [264, 244]
+    rotation: 0
+    state: enabled
+- name: omnicore_source_0
+  id: omnicore_source
+  parameters:
+    affinity: ''
+    agc: '0'
+    alias: ''
+    bandwidth: int(min(samp_rate, 56000000))
+    comment: Timed RX Source (armed to start_time_ticks=T0 before tb.start)
+    dc_correction: '''default'''
+    frequency: center_freq
+    gain1: rx_gain
+    gain2: '30'
+    host_buffer_bytes: '0'
+    iq_bits: '12'
+    iq_correction: '''default'''
+    lo_source: '''internal'''
+    mask: '1'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    reference_source: '''internal'''
+    sample_rate: samp_rate
+    serial: ''''''
+    time_source: '''internal'''
+    transfer_bytes: '0'
+    usb_queue_depth: '0'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [544, 228.0]
+    rotation: 0
+    state: enabled
+- name: qtgui_freq_sink_x_0
+  id: qtgui_freq_sink_x
+  parameters:
+    affinity: ''
+    alias: ''
+    alpha1: '1.0'
+    alpha10: '1.0'
+    alpha2: '1.0'
+    alpha3: '1.0'
+    alpha4: '1.0'
+    alpha5: '1.0'
+    alpha6: '1.0'
+    alpha7: '1.0'
+    alpha8: '1.0'
+    alpha9: '1.0'
+    autoscale: 'False'
+    average: '0.2'
+    axislabels: 'True'
+    bw: samp_rate
+    color1: '"blue"'
+    color10: '"dark blue"'
+    color2: '"red"'
+    color3: '"green"'
+    color4: '"black"'
+    color5: '"cyan"'
+    color6: '"magenta"'
+    color7: '"yellow"'
+    color8: '"dark red"'
+    color9: '"dark green"'
+    comment: ''
+    ctrlpanel: 'False'
+    fc: center_freq
+    fftsize: '2048'
+    freqhalf: 'True'
+    grid: 'True'
+    gui_hint: 3,0,1,2
+    label: Relative Gain
+    label1: RX1 Spectrum
+    label10: ''''''
+    label2: ''''''
+    label3: ''''''
+    label4: ''''''
+    label5: ''''''
+    label6: ''''''
+    label7: ''''''
+    label8: ''''''
+    label9: ''''''
+    legend: 'True'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    name: '"RX1 Loopback Spectrum"'
+    nconnections: '1'
+    norm_window: 'False'
+    showports: 'False'
+    tr_chan: '0'
+    tr_level: '0.0'
+    tr_mode: qtgui.TRIG_MODE_FREE
+    tr_tag: '""'
+    type: complex
+    units: dB
+    update_time: '0.15'
+    width1: '1'
+    width10: '1'
+    width2: '1'
+    width3: '1'
+    width4: '1'
+    width5: '1'
+    width6: '1'
+    width7: '1'
+    width8: '1'
+    width9: '1'
+    wintype: window.WIN_BLACKMAN_hARRIS
+    ymax: '0'
+    ymin: '-110'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [840, 444]
+    rotation: 0
+    state: enabled
+- name: qtgui_number_sink_lag
+  id: qtgui_number_sink
+  parameters:
+    affinity: ''
+    alias: ''
+    autoscale: 'False'
+    avg: '0'
+    color1: ("black", "black")
+    color10: ("black", "black")
+    color2: ("black", "black")
+    color3: ("black", "black")
+    color4: ("black", "black")
+    color5: ("black", "black")
+    color6: ("black", "black")
+    color7: ("black", "black")
+    color8: ("black", "black")
+    color9: ("black", "black")
+    comment: Real-time TX->RX integer sample lag (-1 = weak signal)
+    factor1: '1'
+    factor10: '1'
+    factor2: '1'
+    factor3: '1'
+    factor4: '1'
+    factor5: '1'
+    factor6: '1'
+    factor7: '1'
+    factor8: '1'
+    factor9: '1'
+    graph_type: qtgui.NUM_GRAPH_HORIZ
+    gui_hint: 1,0,1,2
+    label1: Measured TX->RX Lag
+    label10: ''
+    label2: ''
+    label3: ''
+    label4: ''
+    label5: ''
+    label6: ''
+    label7: ''
+    label8: ''
+    label9: ''
+    max: period_len
+    min: '-1'
+    name: '"TX -> RX Round-Trip Sample Lag (Cross-Restart Consistency Check)"'
+    nconnections: '1'
+    type: float
+    unit1: samples
+    unit10: ''
+    unit2: ''
+    unit3: ''
+    unit4: ''
+    unit5: ''
+    unit6: ''
+    unit7: ''
+    unit8: ''
+    unit9: ''
+    update_time: '0.2'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1096, 416.0]
+    rotation: 0
+    state: enabled
+- name: qtgui_time_sink_x_0
+  id: qtgui_time_sink_x
+  parameters:
+    affinity: ''
+    alias: ''
+    alpha1: '1.0'
+    alpha10: '1.0'
+    alpha2: '1.0'
+    alpha3: '1.0'
+    alpha4: '1.0'
+    alpha5: '1.0'
+    alpha6: '1.0'
+    alpha7: '1.0'
+    alpha8: '1.0'
+    alpha9: '1.0'
+    autoscale: 'False'
+    axislabels: 'True'
+    color1: blue
+    color10: dark blue
+    color2: red
+    color3: green
+    color4: black
+    color5: cyan
+    color6: magenta
+    color7: yellow
+    color8: dark red
+    color9: dark green
+    comment: Triggered on sync_frame tag (sample % 4096 == 0)
+    ctrlpanel: 'True'
+    entags: 'True'
+    grid: 'True'
+    gui_hint: 2,0,1,2
+    label1: '|RX| Envelope'
+    label10: Signal 10
+    label2: Matched Filter |Corr| (Norm)
+    label3: Signal 3
+    label4: Signal 4
+    label5: Signal 5
+    label6: Signal 6
+    label7: Signal 7
+    label8: Signal 8
+    label9: Signal 9
+    legend: 'True'
+    marker1: '-1'
+    marker10: '-1'
+    marker2: '-1'
+    marker3: '-1'
+    marker4: '-1'
+    marker5: '-1'
+    marker6: '-1'
+    marker7: '-1'
+    marker8: '-1'
+    marker9: '-1'
+    name: '"Period-Aligned RX Burst & Correlation Peak (Trigger = sample % 4096 ==
+      0)"'
+    nconnections: '2'
+    size: period_len
+    srate: samp_rate
+    stemplot: 'False'
+    style1: '1'
+    style10: '1'
+    style2: '1'
+    style3: '1'
+    style4: '1'
+    style5: '1'
+    style6: '1'
+    style7: '1'
+    style8: '1'
+    style9: '1'
+    tr_chan: '0'
+    tr_delay: '0'
+    tr_level: '0.0'
+    tr_mode: qtgui.TRIG_MODE_TAG
+    tr_slope: qtgui.TRIG_SLOPE_POS
+    tr_tag: '"sync_frame"'
+    type: float
+    update_time: '0.10'
+    width1: '1'
+    width10: '1'
+    width2: '2'
+    width3: '1'
+    width4: '1'
+    width5: '1'
+    width6: '1'
+    width7: '1'
+    width8: '1'
+    width9: '1'
+    ylabel: Amplitude
+    ymax: '1.15'
+    ymin: '-0.05'
+    yunit: '""'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1096, 248.0]
+    rotation: 0
+    state: enabled
+- name: snippet_sync_cleanup
+  id: snippet
+  parameters:
+    alias: ''
+    code: "import ctypes as _C\n\ntry:\n    self.epy_block_rx.print_final_summary(\n\
+      \        self.omnicore_source_0.last_stats,\n        self.omnicore_sink_0.last_stats,\n\
+      \    )\nexcept Exception as _exc:\n    print(f\"[SYNC SUMMARY] skipped: {_exc}\"\
+      , flush=True)\n\n_dev = self.omnicore_source_0.device\ntry:\n    if str(self.loopback_mode).strip().lower()\
+      \ == 'bist_digital' and _dev._handle:\n        _fn = _dev.api.lib.och_command\n\
+      \        _fn.restype = _C.c_int\n        _fn.argtypes = [_C.c_void_p, _C.c_char_p,\
+      \ _C.c_char_p, _C.c_size_t, _C.c_uint32]\n        _buf = _C.create_string_buffer(256)\n\
+      \        _fn(_dev._handle, b'bist_loopback=0', _buf, len(_buf), 2000)\nexcept\
+      \ Exception:\n    pass\nfinally:\n    try:\n        _dev.close()\n    except\
+      \ Exception:\n        pass\n"
+    comment: Print final sync report, restore bist_loopback=0 if used, and cleanly
+      close shared handle
+    priority: '0'
+    section: main_after_stop
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [232, 444]
+    rotation: 0
+    state: enabled
+- name: snippet_sync_init
+  id: snippet
+  parameters:
+    alias: ''
+    code: "import ctypes as _C\nimport time as _time\n\n_dev = self.omnicore_source_0.device\n\
+      _dev.open()\n\n# Configure optional AD9361 digital data-port loopback (bist_loopback=1)\n\
+      # or ensure digital loopback is turned off in rf_cable mode.\ndef _raw_cmd(_d,\
+      \ _text):\n    _fn = _d.api.lib.och_command\n    _fn.restype = _C.c_int\n  \
+      \  _fn.argtypes = [_C.c_void_p, _C.c_char_p, _C.c_char_p, _C.c_size_t, _C.c_uint32]\n\
+      \    _buf = _C.create_string_buffer(1024)\n    _rc = _fn(_d._handle, _text.encode('ascii'),\
+      \ _buf, len(_buf), 5000)\n    _d.api.check(_rc, f\"command({_text})\")\n   \
+      \ return _buf.value.decode('utf-8', errors='replace').strip()\n\n_mode = str(self.loopback_mode).strip().lower()\n\
+      if _mode not in ('rf_cable', 'bist_digital'):\n    raise ValueError(f\"loopback_mode\
+      \ must be 'rf_cable' or 'bist_digital', got {self.loopback_mode!r}\")\n\n_want_bist\
+      \ = 1 if _mode == 'bist_digital' else 0\ntry:\n    _cur_bist = _raw_cmd(_dev,\
+      \ 'bist_loopback?')\n    if f'bist_loopback={_want_bist}' not in _cur_bist:\n\
+      \        _raw_cmd(_dev, f'bist_loopback={_want_bist}')\n        # Raw SDK mutations\
+      \ invalidate OCH configured cache; re-apply cleanly.\n        _dev._configure()\n\
+      \        _dev._apply_device_options()\nexcept Exception as _exc:\n    if _want_bist:\n\
+      \        raise RuntimeError(f\"Failed to enable AD9361 bist_loopback=1: {_exc}\"\
+      ) from _exc\n    print(f\"[SYNC INIT] note: bist_loopback query skipped ({_exc})\"\
+      , flush=True)\n\n# Explicitly initialize the shared FPGA hardware time counter\
+      \ (oc_timekeeper).\n# Note: setting time_source='internal' only selects PPS;\
+      \ set_time() is required to initialize!\nif self.use_pps_align:\n    _dev.set_time(0,\
+      \ at_next_pps=True)\n    _deadline = _time.monotonic() + 2.5\n    _aligned =\
+      \ False\n    while _time.monotonic() < _deadline:\n        _st = _dev.get_time()\n\
+      \        if _st.get('armed', 0) == 0 and _st.get('valid', 0) == 1:\n       \
+      \     _aligned = True\n            break\n        _time.sleep(0.05)\n    if\
+      \ not _aligned:\n        print(\"[SYNC INIT] WARNING: internal PPS load timed\
+      \ out, falling back to immediate set_time(0)\", flush=True)\n        _dev.set_time(0,\
+      \ at_next_pps=False)\nelse:\n    _dev.set_time(0, at_next_pps=False)\n\n_st\
+      \ = _dev.get_time()\n_fs = int(self.omnicore_source_0.actual_sample_rate or\
+      \ self.samp_rate)\n_lead_ticks = int(round(float(self.lead_time_s) * _fs))\n\
+      _t0 = int(_st['now']) + _lead_ticks\n\n# Arm continuous timed RX (OCH_RX_TIMED,\
+      \ num_samples=0) and timed TX tagger to the exact same T0.\nself.omnicore_source_0._start_time_ticks\
+      \ = _t0\nself.omnicore_source_0._num_samples = 0\nself.epy_block_tx.set_start_tick(_t0)\n\
+      self.epy_block_rx.set_expected_tick(_t0, _fs, _mode)\n\n_fw = (_dev.device_info\
+      \ or {}).get('firmware', 'unknown')\nprint(\n    f\"[SYNC INIT] mode={_mode}\
+      \ | fw={_fw} | fpga=0x{_st.get('fpga_version', 0):08x} | \"\n    f\"time_valid={_st.get('valid')}\
+      \ pps_src={_st.get('source')} pps_cnt={_st.get('pps_count')} | \"\n    f\"now={_st.get('now')}\
+      \ -> T0={_t0} (lead={float(self.lead_time_s):.2f}s, Fs={_fs} Hz)\",\n    flush=True,\n\
+      )\n"
+    comment: Open shared device, initialize FPGA timebase, and arm RX/TX to identical
+      start tick T0
+    priority: '0'
+    section: main_after_init
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [16, 444]
+    rotation: 0
+    state: enabled
+
+connections:
+- [epy_block_rx, '0', qtgui_time_sink_x_0, '0']
+- [epy_block_rx, '1', qtgui_time_sink_x_0, '1']
+- [epy_block_rx, '2', qtgui_number_sink_lag, '0']
+- [epy_block_tx, '0', omnicore_sink_0, '0']
+- [omnicore_source_0, '0', epy_block_rx, '0']
+- [omnicore_source_0, '0', qtgui_freq_sink_x_0, '0']
+
+metadata:
+  file_format: 1
+  grc_version: 3.10.12.0
