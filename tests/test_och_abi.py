@@ -136,35 +136,45 @@ except ImportError:
 if _HAS_GNURADIO:
     from omnicore_gr import _och
     from omnicore_gr.device import (
+        MAX_EXT_LO_FREQUENCY,
+        MAX_FREQUENCY,
         MAX_SAMPLE_RATE,
         MAX_STANDARD_SAMPLE_RATE,
+        MIN_EXT_LO_FREQUENCY,
+        MIN_FREQUENCY,
         MIN_SAMPLE_RATE,
         Device,
         clamp_rx_gain,
         multi_sync,
         quantize_tx_attenuation,
         rx_gain_max,
+        validate_rf_frequency,
     )
 else:
     _saved_initial = _install_gnuradio_stubs()
     try:
         from omnicore_gr import _och
         from omnicore_gr.device import (
+            MAX_EXT_LO_FREQUENCY,
+            MAX_FREQUENCY,
             MAX_SAMPLE_RATE,
             MAX_STANDARD_SAMPLE_RATE,
+            MIN_EXT_LO_FREQUENCY,
+            MIN_FREQUENCY,
             MIN_SAMPLE_RATE,
             Device,
             clamp_rx_gain,
             multi_sync,
             quantize_tx_attenuation,
             rx_gain_max,
+            validate_rf_frequency,
         )
     finally:
         _restore_modules(_saved_initial)
 
 
 class MockOCHAPI:
-    def __init__(self, *, version="1.1.1", abi_version=1):
+    def __init__(self, *, version="1.1.2", abi_version=1):
         self.version_str = version
         self.version_tuple = _och.parse_version(version)
         self.abi_version = abi_version
@@ -550,7 +560,7 @@ class OchBindingAndABITests(unittest.TestCase):
                 fn = lambda *args: 0
                 return fn
 
-        for ok_ver in ("0.7.0", "0.7.2", "0.9.1", "1.0.1", "1.0.3", "1.1.0", "1.1.1", "1.9.0"):
+        for ok_ver in ("0.7.0", "0.7.2", "0.9.1", "1.0.1", "1.0.3", "1.1.0", "1.1.1", "1.1.2", "1.9.0"):
             with patch("omnicore_gr._och.library_path", return_value="mock.dll"), \
                  patch("omnicore_gr._och.C.CDLL", return_value=FakeCDLL(ok_ver)):
                 api = _och.API()
@@ -699,9 +709,29 @@ class DeviceControlAndBlockTests(unittest.TestCase):
         self.addCleanup(self.api_patch.stop)
 
     def test_rf_clamping_and_rate_bounds(self):
+        self.assertEqual(MIN_FREQUENCY, 47_000_000)
+        self.assertEqual(MAX_FREQUENCY, 6_200_000_000)
+        self.assertEqual(MIN_EXT_LO_FREQUENCY, 70_000_000)
+        self.assertEqual(MAX_EXT_LO_FREQUENCY, 4_000_000_000)
+
+        self.assertEqual(rx_gain_max(47_000_000), 73)
         self.assertEqual(rx_gain_max(1_000_000_000), 73)
         self.assertEqual(rx_gain_max(2_450_000_000), 71)
         self.assertEqual(rx_gain_max(5_200_000_000), 62)
+        self.assertEqual(rx_gain_max(6_200_000_000), 62)
+
+        self.assertEqual(validate_rf_frequency(47_000_000, "internal"), 47_000_000)
+        self.assertEqual(validate_rf_frequency(6_200_000_000, "internal"), 6_200_000_000)
+        with self.assertRaises(ValueError):
+            validate_rf_frequency(46_999_999, "internal")
+        with self.assertRaises(ValueError):
+            validate_rf_frequency(6_200_000_001, "internal")
+        self.assertEqual(validate_rf_frequency(70_000_000, "external"), 70_000_000)
+        self.assertEqual(validate_rf_frequency(4_000_000_000, "external"), 4_000_000_000)
+        with self.assertRaises(ValueError):
+            validate_rf_frequency(47_000_000, "external")
+        with self.assertRaises(ValueError):
+            validate_rf_frequency(4_000_000_001, "external")
 
         self.assertEqual(clamp_rx_gain(75, 2_450_000_000), (71, True))
         self.assertEqual(clamp_rx_gain(70, 5_200_000_000), (62, True))
@@ -771,8 +801,47 @@ class DeviceControlAndBlockTests(unittest.TestCase):
             rx_legacy_iq8 = blocks_mod.Source(mask=1, sample_rate=20_000_000, iq_bits=8, graph=_Graph())
             rx_legacy_iq8.start()
             self.assertIn("1.1.0", rx_legacy_iq8.last_error)
+
+            # 3b) OCH 1.1.2 extended internal LO (47 MHz..6.2 GHz) + EXT_LO (70 MHz..4 GHz) + legacy <1.1.2 check
             self.api.version_str = "1.1.1"
             self.api.version_tuple = (1, 1, 1)
+            rx_legacy_lo = blocks_mod.Source(mask=1, frequency=47_000_000, graph=_Graph())
+            rx_legacy_lo.start()
+            self.assertIn("1.1.2", rx_legacy_lo.last_error)
+
+            self.api.version_str = "1.1.2"
+            self.api.version_tuple = (1, 1, 2)
+            g_lo = _Graph()
+            rx_47m = blocks_mod.Source(mask=1, frequency=47_000_000, agc=0, gain1=73, graph=g_lo)
+            tx_62g = blocks_mod.Sink(mask=1, frequency=6_200_000_000, attenuation1=40.0, graph=g_lo)
+            rx_47m.start()
+            tx_62g.start()
+            self.assertIsNone(rx_47m.last_error)
+            self.assertIsNone(tx_62g.last_error)
+            self.assertEqual(self.api.configs[-1].rx_frequency, 47_000_000)
+            self.assertEqual(self.api.configs[-1].tx_frequency, 6_200_000_000)
+            with self.assertRaisesRegex(ValueError, "70 MHz..4 GHz"):
+                rx_47m.device.set_rx_lo_source("external")
+            with self.assertRaisesRegex(ValueError, "47 MHz..6.2 GHz"):
+                rx_47m.set_rf(46_900_000, 3_000_000, 0, 30, 30)
+            with self.assertRaisesRegex(ValueError, "47 MHz..6.2 GHz"):
+                tx_62g.set_rf(6_200_100_000, 3_000_000, 40.0, 40.0)
+            with self.assertRaisesRegex(ValueError, "70 MHz..4 GHz"):
+                blocks_mod.Source(mask=1, frequency=47_000_000, lo_source="external", graph=_Graph())
+            tx_62g.stop()
+            rx_47m.stop()
+
+            # Hop channels also accept 47 MHz and 6.2 GHz and reject out-of-range frequencies
+            dev_hop = Device(sample_rate=30_720_000)
+            blocks_mod.Source(dev_hop, mask=1)
+            dev_hop.hop_prepare(
+                rx_channels=[(47_000_000, 30), (6_200_000_000, 30)],
+                tx_channels=[(47_000_000, 40), (6_200_000_000, 40)],
+                steps=[(0, 0), (1, 1)],
+            )
+            with self.assertRaisesRegex(ValueError, "47 MHz..6.2 GHz"):
+                dev_hop.hop_prepare(rx_channels=[(46_000_000, 30)], steps=[(0, _och.HOP_SKIP_ID)])
+            dev_hop.close()
 
             # 4) Device.command, diagnostics, and UHSIF training wrappers
             dev = Device(sample_rate=30_720_000)

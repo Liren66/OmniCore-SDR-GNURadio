@@ -12,10 +12,10 @@ from omnicore_gr import Device, Sink, Source, _och
 
 
 class LoopbackAPI:
-    """Stand-in for the OCH 1.1.1 ABI with deterministic RX, backpressure, and a gap."""
+    """Stand-in for the OCH 1.1.2 ABI with deterministic RX, backpressure, and a gap."""
     def __init__(self):
-        self.version_str = "1.1.1"
-        self.version_tuple = (1, 1, 1)
+        self.version_str = "1.1.2"
+        self.version_tuple = (1, 1, 2)
         self.open_count = self.close_count = 0
         self.destroyed, self.started = [], []
         self.configs, self.tx, self.tx_flags, self.tx_times = [], [], [], []

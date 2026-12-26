@@ -9,7 +9,14 @@ import pmt
 from gnuradio import gr
 
 from . import _och
-from .device import _LOGGER, attach, clamp_rx_gain, quantize_tx_attenuation
+from .device import (
+    _LOGGER,
+    attach,
+    clamp_rx_gain,
+    quantize_tx_attenuation,
+    validate_bandwidth,
+    validate_rf_frequency,
+)
 
 DEFAULT_BUFFER_ITEMS = 262_144
 
@@ -516,6 +523,8 @@ class Source(_Endpoint):
         self._num_samples = int(num_samples)
         if self._num_samples < 0:
             raise ValueError("num_samples must be non-negative")
+        validate_rf_frequency(frequency, lo_source, "RX LO frequency")
+        validate_bandwidth(bandwidth, "RX bandwidth")
         dc_val = _parse_tristate(dc_correction, "dc_correction")
         iq_val = _parse_tristate(iq_correction, "iq_correction")
         super().__init__(
@@ -539,6 +548,8 @@ class Source(_Endpoint):
         return kwargs
 
     def set_rf(self, frequency, bandwidth, agc, gain1, gain2):
+        validate_rf_frequency(frequency, self.device._rx_lo_source, "RX LO frequency")
+        validate_bandwidth(bandwidth, "RX bandwidth")
         self.device.set_rf(self, (frequency, bandwidth, agc, gain1, gain2))
 
     def _apply_command_rf(self, cmd):
@@ -567,7 +578,8 @@ class Source(_Endpoint):
 
     def apply_config(self, cfg):
         freq, bw, agc, gain1, gain2 = self.settings
-        freq_hz = int(round(freq))
+        freq_hz = validate_rf_frequency(freq, self.device._rx_lo_source, "RX LO frequency")
+        bw_hz = validate_bandwidth(bw, "RX bandwidth")
         g1, c1 = clamp_rx_gain(gain1, freq_hz)
         g2, c2 = clamp_rx_gain(gain2, freq_hz)
         if c1 or c2:
@@ -575,7 +587,7 @@ class Source(_Endpoint):
                 "[RX GAIN CLAMP] %s: manual gain clamped for LO %.3f MHz: (%s, %s) -> (%d, %d) dB",
                 self.name(), freq_hz / 1e6, gain1, gain2, g1, g2,
             )
-        cfg.rx_mask, cfg.rx_frequency, cfg.rx_bandwidth = self.mask, freq_hz, int(round(bw))
+        cfg.rx_mask, cfg.rx_frequency, cfg.rx_bandwidth = self.mask, freq_hz, bw_hz
         cfg.rx_agc, cfg.rx_gain[:] = int(agc), (g1, g2)
 
     def rx_command(self, flags=_och.RX_NOW, time_ticks=0, num_samples=0):
@@ -657,6 +669,8 @@ class Sink(_Endpoint):
                  zero_prefill=False, lo_source="internal", reference_source="internal", time_source="none",
                  pps_enabled=None, transfer_bytes=0, usb_queue_depth=0, host_buffer_bytes=0):
         self._zero_prefill = bool(zero_prefill)
+        validate_rf_frequency(frequency, lo_source, "TX LO frequency")
+        validate_bandwidth(bandwidth, "TX bandwidth")
         super().__init__(
             device, mask, (frequency, bandwidth, attenuation1, attenuation2), _och.TX,
             serial, sample_rate, iq_bits, graph,
@@ -668,6 +682,8 @@ class Sink(_Endpoint):
         _install_tx_buffer_hook(graph, self)
 
     def set_rf(self, frequency, bandwidth, attenuation1, attenuation2):
+        validate_rf_frequency(frequency, self.device._tx_lo_source, "TX LO frequency")
+        validate_bandwidth(bandwidth, "TX bandwidth")
         self.device.set_rf(self, (frequency, bandwidth, attenuation1, attenuation2))
 
     def _apply_command_rf(self, cmd):
@@ -693,6 +709,8 @@ class Sink(_Endpoint):
 
     def apply_config(self, cfg):
         freq, bw, att1, att2 = self.settings
+        freq_hz = validate_rf_frequency(freq, self.device._tx_lo_source, "TX LO frequency")
+        bw_hz = validate_bandwidth(bw, "TX bandwidth")
         q1, a1 = quantize_tx_attenuation(att1)
         q2, a2 = quantize_tx_attenuation(att2)
         if a1 or a2:
@@ -700,7 +718,7 @@ class Sink(_Endpoint):
                 "[TX ATTEN QUANTIZE] %s: attenuation adjusted to 0.25 dB step [0..89.75]: (%s, %s) -> (%.2f, %.2f) dB",
                 self.name(), att1, att2, q1, q2,
             )
-        cfg.tx_mask, cfg.tx_frequency, cfg.tx_bandwidth = self.mask, int(round(freq)), int(round(bw))
+        cfg.tx_mask, cfg.tx_frequency, cfg.tx_bandwidth = self.mask, freq_hz, bw_hz
         cfg.tx_attenuation[:] = (q1, q2)
 
     def _end_reconfigure(self, reason="", ok=True):

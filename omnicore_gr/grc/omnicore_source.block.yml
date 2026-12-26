@@ -25,7 +25,7 @@ parameters:
   options: ['1', '2', '3']
   option_labels: ['Channel 1 (RX1)', 'Channel 2 (RX2)', 'Channels 1 and 2 (RX1+RX2)']
 - id: frequency
-  label: LO frequency (Hz, 70M..6G)
+  label: LO frequency (Hz, 47M..6.2G)
   dtype: int
   default: '100000000'
 - id: bandwidth
@@ -117,7 +117,8 @@ asserts:
 - ${ sample_rate <= 61440000 or mask in (1, 2) }
 - ${ iq_bits in (8, 12) }
 - ${ mask in (1, 2, 3) }
-- ${ 70000000 <= frequency <= 6000000000 }
+- ${ 47000000 <= frequency <= 6200000000 }
+- ${ str(lo_source).strip("'\"") == 'internal' or (70000000 <= frequency <= 4000000000) }
 - ${ 200000 <= bandwidth <= 56000000 }
 - ${ -3 <= gain1 <= 76 }
 - ${ -3 <= gain2 <= 76 }
@@ -145,7 +146,8 @@ documentation: |-
     `8` uses symmetric round-half-to-even 8-bit IQ (2 B/ch/sample; supported across all channel modes `1R/2R/1T1R/2T2R`
     on OCH >= 1.1.0 + firmware v2026.12.25+ `iq8_all_modes=1`, or `2T2R` on legacy `iq8_2t2r=1` firmware).
   - mask: Active RX channels (`1`=RX1, `2`=RX2, `3`=RX1+RX2).
-  - frequency: RX LO frequency in Hz (`70,000,000 .. 6,000,000,000`). Supports seamless runtime retuning.
+  - frequency: RX LO frequency in Hz (`47,000,000 .. 6,200,000,000` with internal LO on OCH >= 1.1.2 + firmware v2026.12.26+;
+    `70,000,000 .. 6,000,000,000` on older builds; `70,000,000 .. 4,000,000,000` with external LO). Supports seamless runtime retuning.
   - bandwidth: AD9361 analog RX baseband filter width in Hz (`200,000 .. 56,000,000`).
   - agc: Gain control mode (`0`=Manual, `1`=Fast attack, `2`=Slow attack, `3`=Hybrid).
   - gain1 / gain2: Manual RX gain (dB) used when `agc=0`. Automatically clamped by LO band:

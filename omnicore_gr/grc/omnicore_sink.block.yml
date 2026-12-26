@@ -25,7 +25,7 @@ parameters:
   options: ['1', '2', '3']
   option_labels: ['Channel 1 (TX1)', 'Channel 2 (TX2)', 'Channels 1 and 2 (TX1+TX2)']
 - id: frequency
-  label: LO frequency (Hz, 70M..6G)
+  label: LO frequency (Hz, 47M..6.2G)
   dtype: int
   default: '100000000'
 - id: bandwidth
@@ -94,7 +94,8 @@ asserts:
 - ${ sample_rate <= 61440000 or mask in (1, 2) }
 - ${ iq_bits in (8, 12) }
 - ${ mask in (1, 2, 3) }
-- ${ 70000000 <= frequency <= 6000000000 }
+- ${ 47000000 <= frequency <= 6200000000 }
+- ${ str(lo_source).strip("'\"") == 'internal' or (70000000 <= frequency <= 4000000000) }
 - ${ 200000 <= bandwidth <= 56000000 }
 - ${ 0 <= attenuation1 <= 89.75 }
 - ${ 0 <= attenuation2 <= 89.75 }
@@ -122,7 +123,8 @@ documentation: |-
     `8` uses symmetric round-half-to-even 8-bit IQ (2 B/ch/sample; supported across all channel modes `1T/2T/1T1R/2T2R`
     on OCH >= 1.1.0 + firmware v2026.12.25+ `iq8_all_modes=1`, or `2T2R` on legacy `iq8_2t2r=1` firmware).
   - mask: Active TX channels (`1`=TX1, `2`=TX2, `3`=TX1+TX2).
-  - frequency: TX LO frequency in Hz (`70,000,000 .. 6,000,000,000`).
+  - frequency: TX LO frequency in Hz (`47,000,000 .. 6,200,000,000` with internal LO on OCH >= 1.1.2 + firmware v2026.12.26+;
+    `70,000,000 .. 6,000,000,000` on older builds; `70,000,000 .. 4,000,000,000` with external LO).
   - bandwidth: AD9361 analog TX baseband filter width in Hz (`200,000 .. 56,000,000`).
   - attenuation1 / attenuation2: TX output attenuation in dB (`0.0 .. 89.75` dB, quantized to `0.25 dB` steps).
     `0 dB` = maximum output power; `89.75 dB` = minimum output power (use >= 30 dB external attenuator for loopback!).

@@ -23,9 +23,9 @@ blocks:
     min_len: '200'
     orient: QtCore.Qt.Horizontal
     rangeType: float
-    start: '70000000'
+    start: '47000000'
     step: '100000'
-    stop: '6000000000'
+    stop: '6200000000'
     value: '100000000'
     widget: counter_slider
     gui_hint: '0,0,1,2'

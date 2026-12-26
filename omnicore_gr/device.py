@@ -41,11 +41,16 @@ _LOGGER = _configure_logger()
 # AD9361 limits matching OmniCore Host bindings/common/Mapping.hpp & configuration.cpp.
 # OCH 0.9.0+ disables the AD9361 FIR by default, giving ~2.083 MSPS minimum rate.
 # OCH 1.1.0+ supports single-channel 1R1T overclock above 61.44 MSPS up to 122.88 MSPS.
+# OCH 1.1.2+ extends internal LO range to 47 MHz..6.2 GHz; external LO stays 70 MHz..4 GHz per UG-570.
 MIN_SAMPLE_RATE = 2_083_334
 MAX_STANDARD_SAMPLE_RATE = 61_440_000
 MAX_SAMPLE_RATE = 122_880_000
-MIN_FREQUENCY = 70_000_000
-MAX_FREQUENCY = 6_000_000_000
+MIN_FREQUENCY = 47_000_000
+MAX_FREQUENCY = 6_200_000_000
+MIN_LEGACY_FREQUENCY = 70_000_000
+MAX_LEGACY_FREQUENCY = 6_000_000_000
+MIN_EXT_LO_FREQUENCY = 70_000_000
+MAX_EXT_LO_FREQUENCY = 4_000_000_000
 MIN_BANDWIDTH = 200_000
 MAX_BANDWIDTH = 56_000_000
 RX_GAIN_MIN = -3
@@ -91,6 +96,33 @@ def quantize_tx_attenuation(attenuation):
     clamped = max(TX_ATTEN_MIN, min(TX_ATTEN_MAX, val))
     quantized = round(clamped / TX_ATTEN_STEP) * TX_ATTEN_STEP
     return quantized, quantized != val
+
+
+def validate_rf_frequency(frequency_hz, lo_source=_och.SOURCE_INTERNAL, label="LO frequency"):
+    """Validate and round RF LO frequency (47 MHz..6.2 GHz internal; 70 MHz..4 GHz external)."""
+    src = _parse_signal_source(lo_source, "lo_source")
+    freq = int(round(float(frequency_hz)))
+    if src == _och.SOURCE_EXTERNAL:
+        if not MIN_EXT_LO_FREQUENCY <= freq <= MAX_EXT_LO_FREQUENCY:
+            raise ValueError(
+                f"External {label} must be {MIN_EXT_LO_FREQUENCY}..{MAX_EXT_LO_FREQUENCY} Hz "
+                f"(70 MHz..4 GHz nominal RF), got {frequency_hz!r}"
+            )
+    elif not MIN_FREQUENCY <= freq <= MAX_FREQUENCY:
+        raise ValueError(
+            f"{label} must be {MIN_FREQUENCY}..{MAX_FREQUENCY} Hz (47 MHz..6.2 GHz), got {frequency_hz!r}"
+        )
+    return freq
+
+
+def validate_bandwidth(bandwidth_hz, label="RF bandwidth"):
+    """Validate and round analog RF bandwidth (200 kHz..56 MHz)."""
+    bw = int(round(float(bandwidth_hz)))
+    if not MIN_BANDWIDTH <= bw <= MAX_BANDWIDTH:
+        raise ValueError(
+            f"{label} must be {MIN_BANDWIDTH}..{MAX_BANDWIDTH} Hz (200 kHz..56 MHz), got {bandwidth_hz!r}"
+        )
+    return bw
 
 
 def _parse_signal_source(value, name="source"):
@@ -310,6 +342,17 @@ class Device:
                     f"8-bit USB IQ on non-2T2R channel modes requires OmniCore Host >= 1.1.0 and iq8_all_modes=1 "
                     f"firmware (found OCH {getattr(self.api, 'version_str', 'unknown')})"
                 )
+        if self._rx_lo_source == _och.SOURCE_EXTERNAL and cfg.rx_mask:
+            validate_rf_frequency(cfg.rx_frequency, _och.SOURCE_EXTERNAL, "RX LO frequency")
+        if self._tx_lo_source == _och.SOURCE_EXTERNAL and cfg.tx_mask:
+            validate_rf_frequency(cfg.tx_frequency, _och.SOURCE_EXTERNAL, "TX LO frequency")
+        extended_rx = bool(cfg.rx_mask) and not (MIN_LEGACY_FREQUENCY <= cfg.rx_frequency <= MAX_LEGACY_FREQUENCY)
+        extended_tx = bool(cfg.tx_mask) and not (MIN_LEGACY_FREQUENCY <= cfg.tx_frequency <= MAX_LEGACY_FREQUENCY)
+        if (extended_rx or extended_tx) and getattr(self.api, "version_tuple", (1, 1, 2)) < (1, 1, 2):
+            raise RuntimeError(
+                f"LO frequencies in 47..70 MHz or 6.0..6.2 GHz require OmniCore Host >= 1.1.2 and firmware "
+                f"v2026.12.26+ (found OCH {getattr(self.api, 'version_str', 'unknown')})"
+            )
         reasons = self._reconfigure_reasons(cfg)
 
         def apply():
@@ -588,6 +631,9 @@ class Device:
     def set_rx_lo_source(self, source):
         val = _parse_signal_source(source, "rx_lo_source")
         with self._lock:
+            rx_blk = self._blocks.get(_och.RX)
+            if val == _och.SOURCE_EXTERNAL and rx_blk is not None:
+                validate_rf_frequency(rx_blk.settings[0], val, "RX LO frequency")
             changed = self._rx_lo_source != val
             self._rx_lo_source = val
             self._apply_live_option(
@@ -599,6 +645,9 @@ class Device:
     def set_tx_lo_source(self, source):
         val = _parse_signal_source(source, "tx_lo_source")
         with self._lock:
+            tx_blk = self._blocks.get(_och.TX)
+            if val == _och.SOURCE_EXTERNAL and tx_blk is not None:
+                validate_rf_frequency(tx_blk.settings[0], val, "TX LO frequency")
             changed = self._tx_lo_source != val
             self._tx_lo_source = val
             self._apply_live_option(
@@ -722,12 +771,13 @@ class Device:
         for idx, item in enumerate(items):
             ch = arr[idx]
             if isinstance(item, _och.HopChannel):
+                validate_rf_frequency(item.frequency_hz, _och.SOURCE_INTERNAL, "hop frequency_hz")
                 C.memmove(C.byref(ch), C.byref(item), C.sizeof(_och.HopChannel))
                 ch.struct_size = C.sizeof(_och.HopChannel)
                 continue
             ch.struct_size = C.sizeof(_och.HopChannel)
             if isinstance(item, dict):
-                ch.frequency_hz = int(item["frequency_hz"])
+                ch.frequency_hz = validate_rf_frequency(item["frequency_hz"], _och.SOURCE_INTERNAL, "hop frequency_hz")
                 ch.gain_or_atten_db = float(item.get("gain_or_atten_db", 0.0))
                 raw = item.get("raw")
                 if raw is not None:
@@ -738,7 +788,7 @@ class Device:
                     C.memmove(ch.raw, raw_bytes, 32)
             else:
                 freq, gain = item
-                ch.frequency_hz = int(freq)
+                ch.frequency_hz = validate_rf_frequency(freq, _och.SOURCE_INTERNAL, "hop frequency_hz")
                 ch.gain_or_atten_db = float(gain)
         return arr
 

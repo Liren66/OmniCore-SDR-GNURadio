@@ -9,9 +9,12 @@ from gnuradio import blocks, gr
 from omnicore_gr import DEFAULT_BUFFER_ITEMS, Source
 
 
-def capture(serial, mask, samples, sample_rate=4_000_000, iq_bits=12):
+def capture(serial, mask, samples, sample_rate=4_000_000, iq_bits=12, frequency=100_000_000):
     graph = gr.top_block()
-    source = Source(serial=serial, sample_rate=sample_rate, iq_bits=iq_bits, mask=mask, graph=graph)
+    source = Source(
+        serial=serial, sample_rate=sample_rate, iq_bits=iq_bits,
+        frequency=frequency, mask=mask, graph=graph,
+    )
     sinks = []
     for ch in range(source.channels):
         head = blocks.head(gr.sizeof_gr_complex, samples)
@@ -55,7 +58,11 @@ if __name__ == "__main__":
     parser.add_argument("--samples", type=int, default=65536)
     parser.add_argument("--rate", type=int, default=4_000_000)
     parser.add_argument("--iq-bits", type=int, choices=(8, 12), default=12)
+    parser.add_argument("--freq", type=int, default=100_000_000)
     args = parser.parse_args()
     if args.samples < 1:
         parser.error("samples must be positive")
-    capture(args.serial, args.mask, args.samples, sample_rate=args.rate, iq_bits=args.iq_bits)
+    capture(
+        args.serial, args.mask, args.samples,
+        sample_rate=args.rate, iq_bits=args.iq_bits, frequency=args.freq,
+    )
