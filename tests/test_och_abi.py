@@ -142,11 +142,13 @@ if _HAS_GNURADIO:
         MAX_STANDARD_SAMPLE_RATE,
         MIN_EXT_LO_FREQUENCY,
         MIN_FREQUENCY,
+        MIN_NO_FIR_SAMPLE_RATE,
         MIN_SAMPLE_RATE,
         Device,
         clamp_rx_gain,
         multi_sync,
         quantize_tx_attenuation,
+        read_ftr,
         rx_gain_max,
         validate_rf_frequency,
     )
@@ -161,11 +163,13 @@ else:
             MAX_STANDARD_SAMPLE_RATE,
             MIN_EXT_LO_FREQUENCY,
             MIN_FREQUENCY,
+            MIN_NO_FIR_SAMPLE_RATE,
             MIN_SAMPLE_RATE,
             Device,
             clamp_rx_gain,
             multi_sync,
             quantize_tx_attenuation,
+            read_ftr,
             rx_gain_max,
             validate_rf_frequency,
         )
@@ -174,7 +178,7 @@ else:
 
 
 class MockOCHAPI:
-    def __init__(self, *, version="1.1.2", abi_version=1):
+    def __init__(self, *, version="1.1.3", abi_version=1):
         self.version_str = version
         self.version_tuple = _och.parse_version(version)
         self.abi_version = abi_version
@@ -469,11 +473,31 @@ class MockOCHAPI:
 
     def get_fir(self, handle, direction, cfg):
         assert cfg._obj.struct_size == C.sizeof(_och.FirConfig)
+        st = getattr(self, "_fir_state", {}).get(direction, (1, 16, 0, 0, [32767] + [0] * 15))
         cfg._obj.direction = direction
-        cfg._obj.enabled = 0
+        cfg._obj.channel_mask = 3
+        cfg._obj.factor, cfg._obj.tap_count, cfg._obj.gain_db, cfg._obj.enabled, coefs = st
+        cfg._obj.verified = 1
+        for i, v in enumerate(coefs):
+            cfg._obj.coefficients[i] = v
+        return 0
+
+    def set_fir(self, handle, cfg):
+        assert cfg._obj.struct_size == C.sizeof(_och.FirConfig)
+        c = cfg._obj
+        coefs = [int(c.coefficients[i]) for i in range(c.tap_count)]
+        if not hasattr(self, "_fir_state"):
+            self._fir_state = {}
+        self._fir_state[c.direction] = (c.factor, c.tap_count, c.gain_db, c.enabled, coefs)
+        self.calls.append(("set_fir", c.direction, c.factor, c.tap_count, c.gain_db, c.enabled))
         return 0
 
     def set_fir_enabled(self, handle, rx_en, tx_en):
+        if not hasattr(self, "_fir_state"):
+            self._fir_state = {}
+        for d, en in ((0, rx_en), (1, tx_en)):
+            prev = self._fir_state.get(d, (1, 16, 0, 0, [32767] + [0] * 15))
+            self._fir_state[d] = (prev[0], prev[1], prev[2], en, prev[4])
         self.calls.append(("set_fir_enabled", rx_en, tx_en))
         return 0
 
@@ -560,7 +584,7 @@ class OchBindingAndABITests(unittest.TestCase):
                 fn = lambda *args: 0
                 return fn
 
-        for ok_ver in ("0.7.0", "0.7.2", "0.9.1", "1.0.1", "1.0.3", "1.1.0", "1.1.1", "1.1.2", "1.9.0"):
+        for ok_ver in ("0.7.0", "0.7.2", "0.9.1", "1.0.1", "1.0.3", "1.1.0", "1.1.1", "1.1.2", "1.1.3", "1.9.0"):
             with patch("omnicore_gr._och.library_path", return_value="mock.dll"), \
                  patch("omnicore_gr._och.C.CDLL", return_value=FakeCDLL(ok_ver)):
                 api = _och.API()
@@ -745,8 +769,12 @@ class DeviceControlAndBlockTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             Device(sample_rate=MIN_SAMPLE_RATE - 1)
+        self.assertEqual(MIN_SAMPLE_RATE, 520_834)
+        self.assertEqual(MIN_NO_FIR_SAMPLE_RATE, 2_083_334)
         dev = Device(sample_rate=MIN_SAMPLE_RATE)
         self.assertEqual(dev.sample_rate, MIN_SAMPLE_RATE)
+        with self.assertRaisesRegex(ValueError, "fir_mode='auto'"):
+            Device(sample_rate=1_000_000, fir_mode="off")
         self.assertEqual(MAX_STANDARD_SAMPLE_RATE, 61_440_000)
         self.assertEqual(MAX_SAMPLE_RATE, 122_880_000)
         dev.set_sample_rate(MAX_SAMPLE_RATE)
@@ -809,8 +837,8 @@ class DeviceControlAndBlockTests(unittest.TestCase):
             rx_legacy_lo.start()
             self.assertIn("1.1.2", rx_legacy_lo.last_error)
 
-            self.api.version_str = "1.1.2"
-            self.api.version_tuple = (1, 1, 2)
+            self.api.version_str = "1.1.3"
+            self.api.version_tuple = (1, 1, 3)
             g_lo = _Graph()
             rx_47m = blocks_mod.Source(mask=1, frequency=47_000_000, agc=0, gain1=73, graph=g_lo)
             tx_62g = blocks_mod.Sink(mask=1, frequency=6_200_000_000, attenuation1=40.0, graph=g_lo)
@@ -842,6 +870,65 @@ class DeviceControlAndBlockTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "47 MHz..6.2 GHz"):
                 dev_hop.hop_prepare(rx_channels=[(46_000_000, 30)], steps=[(0, _och.HOP_SKIP_ID)])
             dev_hop.close()
+
+            # 3c) OCH 1.1.3 auto-FIR, 520.834 kS/s low rates, fir_mode='off', set_fir, and .ftr loader
+            self.api.version_str = "1.1.2"
+            self.api.version_tuple = (1, 1, 2)
+            rx_low_legacy = blocks_mod.Source(mask=1, sample_rate=1_000_000, graph=_Graph())
+            rx_low_legacy.start()
+            self.assertIn("1.1.3", rx_low_legacy.last_error)
+
+            self.api.version_str = "1.1.3"
+            self.api.version_tuple = (1, 1, 3)
+            rx_1m = blocks_mod.Source(mask=1, sample_rate=1_000_000, graph=_Graph())
+            self.assertEqual(rx_1m.min_output_buffer(0), 32_768)
+            rx_1m.start()
+            self.assertIsNone(rx_1m.last_error)
+            self.assertEqual(self.api.configs[-1].sample_rate, 1_000_000)
+            rx_1m.stop()
+
+            # fir_mode='off' on OCH 1.1.3 automatically disables auto-FIR (set_fir_enabled(0, 0))
+            self.api.calls.clear()
+            rx_nofir = blocks_mod.Source(mask=1, sample_rate=4_000_000, fir_mode="off", graph=_Graph())
+            rx_nofir.start()
+            self.assertIsNone(rx_nofir.last_error)
+            self.assertIn(("set_fir_enabled", 0, 0), self.api.calls)
+            with self.assertRaisesRegex(ValueError, "fir_mode='auto'"):
+                rx_nofir.set_sample_rate(1_000_000)
+            rx_nofir.stop()
+
+            # Custom FTR parsing & Device.load_ftr / set_fir
+            ftr_2col = (
+                "# Test 16-tap 2x FIR\n"
+                "TX 3 GAIN 0 INT 2\n"
+                "RX 3 GAIN -6 DEC 2\n"
+                + "\n".join(["1000, -500"] * 16)
+            )
+            parsed = read_ftr(ftr_2col)
+            self.assertEqual(parsed["tx"]["factor"], 2)
+            self.assertEqual(parsed["rx"]["gain_db"], -6)
+            self.assertEqual(parsed["rx"]["tap_count"], 16)
+
+            ftr_profile = "RTX 983040000 245760000 122880000 61440000 30720000 15360000\n" + (
+                "TX 3 GAIN 0 INT 2\n" + "\n".join(["1024"] * 16)
+            )
+            with self.assertRaisesRegex(ValueError, "coefficients_only=True"):
+                read_ftr(ftr_profile)
+            parsed_co = read_ftr(ftr_profile, coefficients_only=True)
+            self.assertEqual(parsed_co["ignored_profile_fields"], ["RTX"])
+
+            dev_fir = Device(sample_rate=10_000_000)
+            rx_fir_blk = blocks_mod.Source(dev_fir, mask=1)
+            self.assertIs(rx_fir_blk.device, dev_fir)
+            self.api.calls.clear()
+            dev_fir.load_ftr(ftr_2col, enable=True)
+            self.assertIn(("set_fir", 0, 2, 16, -6, 0), self.api.calls)
+            self.assertIn(("set_fir", 1, 2, 16, 0, 0), self.api.calls)
+            self.assertIn(("set_fir_enabled", 1, 1), self.api.calls)
+            self.assertEqual(len(dev_fir.get_fir("rx")["coefficients"]), 16)
+            rx_fir_blk._handle_command({"fir_enabled": False})
+            self.assertEqual(self.api.calls[-1], ("set_fir_enabled", 0, 0))
+            dev_fir.close()
 
             # 4) Device.command, diagnostics, and UHSIF training wrappers
             dev = Device(sample_rate=30_720_000)
@@ -1163,6 +1250,9 @@ class DeviceControlAndBlockTests(unittest.TestCase):
 
             rec = blocks_mod.recommended_buffer_items
             for rate, expected in (
+                (520_834, 32_768),
+                (1_000_000, 32_768),
+                (2_000_000, 32_768),
                 (2_083_334, 65_536),
                 (10_000_000, 65_536),
                 (10_000_001, 131_072),

@@ -12,7 +12,7 @@
 
 - **免编译 `pip` 即装即用**：纯 Python + `ctypes`，不链接 `libgnuradio-runtime`，不会因 GNU Radio 小版本或 Boost 升级而需要重新编译，特别适合 Windows（radioconda）与多环境部署。
 - **单板自动合并配置**：在同一流图中同时使用 `OmniCore Source` 和 `OmniCore Sink` 且指向同一序列号（或均留空）时，自动合并 `rx_mask`、`tx_mask` 并共用一个 USB 设备句柄，无需在设备参数中手动预设掩码。
-- **原生覆盖 OCH 高级特性**：支持全通道模式 `8-bit` / `12-bit` USB IQ、`122.88 MS/s` 单通道 `1R1T` 超频、`tx_time` / `tx_sob` / `tx_eob` 硬件定时突发发射、定时/定长接收、标准 PMT `command` 消息端口（兼容 dict 与 `(key . value)` pair）、10 MHz 参考/外部 LO/DC-IQ 校正控制、**UHSIF 自动时序校准**（`uhsif_train`）、**硬件快速跳频**（`hop_prepare`/`hop_arm`/`hop_set_timing`/`hop_stop`）与 **多板同步**（`multi_sync`）。
+- **原生覆盖 OCH 高级特性**：支持 **自动 4 档 Kaiser 抽取/插值 FIR**（压平低增益底噪并解锁 `520.834 kS/s` 低采样率）与自定义 `.ftr` 滤波器加载、全通道模式 `8-bit` / `12-bit` USB IQ、`122.88 MS/s` 单通道 `1R1T` 超频、`47 MHz – 6.2 GHz` 扩展内部本振、`tx_time` / `tx_sob` / `tx_eob` 硬件定时突发发射、定时/定长接收、标准 PMT `command` 消息端口（兼容 dict 与 `(key . value)` pair）、10 MHz 参考/外部 LO/DC-IQ 校正控制、**UHSIF 自动时序校准**（`uhsif_train`）、**硬件快速跳频**（`hop_prepare`/`hop_arm`/`hop_set_timing`/`hop_stop`）与 **多板同步**（`multi_sync`）。
 
 ---
 
@@ -49,8 +49,8 @@
 | **GNU Radio** | **3.10.x**（主力支持）、**3.9.x**（兼容） | 不支持 3.7（Python 2 / XML）及 GNU Radio 4.0（GR4 请使用 OCH `bindings/soapy`） |
 | **Python** | **64 位 Python ≥ 3.8**（与 GNU Radio 同一解释器） | 启动时强制检查 64 位指针 |
 | **Python 依赖** | `numpy` | 无其他第三方依赖；GRC 使用 GNU Radio 自带环境 |
-| **OmniCore Host (OCH)** | **≥ 0.7.0（推荐 1.1.2+，ABI 1）** | 1.1.0+ 支持全模式 8-bit USB IQ 与 122.88 MS/s `1R1T` 超频；1.1.1 超频保持宽带模拟 BBF；1.1.2 将内部本振范围扩展至 `47 MHz – 6.2 GHz` |
-| **板端固件** | **Zynq 固件 ≥ v2026.11.07（推荐 v2026.12.26+）** | `47 MHz – 6.2 GHz` 内部 LO 扩展需 `v2026.12.26+`；全模式 8-bit 与 `122.88 MS/s` 超频需 `iq8_all_modes=1`、`overclock_122m=1`；跳频需 `hop=1`，同步需 `sync=1` |
+| **OmniCore Host (OCH)** | **≥ 0.7.0（推荐 1.1.3+，ABI 1）** | 1.1.3 新增 `<= 61.44 MS/s` 自动 4 档 Kaiser 抽取/插值 FIR（压平低增益底噪并解锁 `520.834 kS/s` 低采样率）；1.1.2 扩展内部本振至 `47 MHz – 6.2 GHz`；1.1.0/1.1.1 支持全模式 8-bit IQ 与 122.88 MS/s `1R1T` 超频 |
+| **板端固件** | **Zynq 固件 ≥ v2026.11.07（推荐 v2026.12.29+ / Linux v1.6.0+）** | `47 MHz – 6.2 GHz` 内部 LO 需 `v2026.12.26+`；全模式 8-bit 与 `122.88 MS/s` 超频需 `iq8_all_modes=1`、`overclock_122m=1`；跳频需 `hop=1`，同步需 `sync=1` |
 
 ---
 
@@ -58,12 +58,12 @@
 
 ### 第一步：安装并验证 OmniCore Host（OCH）
 
-从 [OmniCore-SDR-Host Releases](https://github.com/Liren66/OmniCore-SDR-Host/releases) 下载并安装对应平台的最新 OCH 运行库（推荐 `1.1.2+`）：
+从 [OmniCore-SDR-Host Releases](https://github.com/Liren66/OmniCore-SDR-Host/releases) 下载并安装对应平台的最新 OCH 运行库（推荐 `1.1.3+`）：
 
 <details>
 <summary><b>Windows x64（安装向导 + libusbK 驱动）</b></summary>
 
-1. 运行 `OmniCoreHost-1.1.2-win64-setup.exe`（默认安装至 `C:\Program Files\OmniCore Host` 并加入 `PATH`）。
+1. 运行 `OmniCoreHost-1.1.3-win64-setup.exe`（默认安装至 `C:\Program Files\OmniCore Host` 并加入 `PATH`）。
 2. 在普通或管理员终端确认驱动与设备识别：
 
 ```console
@@ -80,10 +80,10 @@ och info
 <summary><b>Linux x86_64（/opt/omnicore + udev 规则）</b></summary>
 
 ```bash
-tar -xzf OmniCoreHost-1.1.2-linux-x86_64.tar.gz
-sudo mkdir -p /opt/omnicore && sudo mv OmniCoreHost-linux /opt/omnicore/1.1.2
-sudo ln -sfn /opt/omnicore/1.1.2/bin/och /usr/local/bin/och
-sudo install -m 0644 /opt/omnicore/1.1.2/share/omnicore/60-omnicore.rules /etc/udev/rules.d/
+tar -xzf OmniCoreHost-1.1.3-linux-x86_64.tar.gz
+sudo mkdir -p /opt/omnicore && sudo mv OmniCoreHost-linux /opt/omnicore/1.1.3
+sudo ln -sfn /opt/omnicore/1.1.3/bin/och /usr/local/bin/och
+sudo install -m 0644 /opt/omnicore/1.1.3/share/omnicore/60-omnicore.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
 och find
 ```
@@ -96,10 +96,10 @@ och find
 <summary><b>macOS 12+（通用二进制）</b></summary>
 
 ```bash
-tar -xzf OmniCoreHost-1.1.2-macos-universal.tar.gz
+tar -xzf OmniCoreHost-1.1.3-macos-universal.tar.gz
 xattr -dr com.apple.quarantine OmniCoreHost-macos
-sudo mkdir -p /opt/omnicore && sudo mv OmniCoreHost-macos /opt/omnicore/1.1.2
-sudo ln -sfn /opt/omnicore/1.1.2/bin/och /usr/local/bin/och
+sudo mkdir -p /opt/omnicore && sudo mv OmniCoreHost-macos /opt/omnicore/1.1.3
+sudo ln -sfn /opt/omnicore/1.1.3/bin/och /usr/local/bin/och
 och find
 ```
 
@@ -119,7 +119,7 @@ och find
    在 **RadioConda Prompt** 中复制并运行：
 
    ```bat
-   python -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.4.1/omnicore_gr-0.4.1-py3-none-any.whl
+   python -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.5.0/omnicore_gr-0.5.0-py3-none-any.whl
    ```
 
 3. **查看本机的 GRC 模块路径**
@@ -168,7 +168,7 @@ och find
 
    ```bash
    python3 -m pip install --user --break-system-packages --no-deps \
-     https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.4.1/omnicore_gr-0.4.1-py3-none-any.whl
+     https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.5.0/omnicore_gr-0.5.0-py3-none-any.whl
    ```
 
 2. **验证安装与动态库加载**
@@ -197,11 +197,11 @@ och find
   ```bash
   python3 -m venv --system-site-packages ~/omnicore-gr-venv
   ~/omnicore-gr-venv/bin/pip install --no-deps \
-    https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.4.1/omnicore_gr-0.4.1-py3-none-any.whl
+    https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.5.0/omnicore_gr-0.5.0-py3-none-any.whl
   ```
 - **macOS（Homebrew / conda）**：先激活装有 `gnuradio` 的 Python/conda 环境，再运行：
   ```bash
-  python3 -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.4.1/omnicore_gr-0.4.1-py3-none-any.whl
+  python3 -m pip install --no-deps https://github.com/Liren66/OmniCore-SDR-GNURadio/releases/download/v0.5.0/omnicore_gr-0.5.0-py3-none-any.whl
   ```
   并在 `~/.zshrc` 中按 Linux 第 3 步导出 `GRC_BLOCKS_PATH`（若使用 conda 版 GNU Radio，同样建议用 `conda env config vars set` 配置）。
 
@@ -261,7 +261,7 @@ och find
 | [duplex_loopback.grc](examples/duplex_loopback.grc) | 1T1R / 4 MS/s | 同板全双工示例（1 GHz，TX 发射 250 kHz 单音，RX 观测回环频谱）；**默认 TX 衰减 89.75 dB，请在接好 30+ dB 衰减器回环后再调低衰减** |
 | [timed_duplex_sync.grc](examples/timed_duplex_sync.grc) | 1T1R / 4 MS/s | 同板硬件时间同步验证流图（定时 RX + `omnicore_tx_ticks` 定时 Zadoff-Chu 突发发射与匹配滤波样点延迟监测，支持射频线缆回环与 `bist_digital` 内部数字回环） |
 | [tx_tone.grc](examples/tx_tone.grc) | 1T / 4 MS/s | 无界面有限长发射例程（TX1 发射 1 秒 100 kHz 测试音，默认 LO 1 GHz、衰减 89.75 dB） |
-| [rx_check.py](examples/rx_check.py) | 1R/2R / 可配采样率、频率与位宽 | 接板验收脚本：核验有限样点数、数值有限性及双路首样点硬件时间戳一致性（支持 `--rate`、`--freq`、`--iq-bits 8\|12`） |
+| [rx_check.py](examples/rx_check.py) | 1R/2R / 可配采样率、频率、FIR 与位宽 | 接板验收脚本：核验有限样点数、数值有限性及双路首样点硬件时间戳一致性（支持 `--rate`、`--freq`、`--iq-bits 8\|12`、`--fir auto\|off`） |
 | [file_stream_check.py](examples/file_stream_check.py) | 2R(+2T) / 61.44 MS/s | Linux NVMe 满速双通道连续录盘与可选 `--tx` 回放基准脚本，打印 fsync 吞吐、时间戳连续性与溢出统计 |
 
 在命令行批量编译检查所有 `.grc` 例程：
@@ -282,13 +282,14 @@ GRC_BLOCKS_PATH=$(python3 -c "import omnicore_gr; from pathlib import Path; prin
 | 参数 | 类型 / 选项 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `serial` | 字符串 | `''` | USB 序列号；单板留空即可，多板填写 `och find` 输出 |
-| `sample_rate` | 整数（Hz） | `4000000` | 标准采样率 `2,083,334 .. 61,440,000` Hz；单通道 `1R1T` 超频最高 `122,880,000` Hz（需 OCH ≥ 1.1.1 与 `overclock_122m=1` 固件） |
+| `sample_rate` | 整数（Hz） | `4000000` | 自动 FIR 模式下为 `520,834 .. 61,440,000` Hz（OCH ≥ 1.1.3）；关闭 FIR 时下限 `2,083,334` Hz；单通道 `1R1T` 超频最高 `122,880,000` Hz |
 | `iq_bits` | `12` / `8` | `12` | USB 线格式；OCH 1.1.0+ 与 `iq8_all_modes=1` 固件下全通道模式均支持对称舍入 `8-bit` IQ（旧版固件限 `2T2R`） |
 | `mask` | `1` / `2` / `3` | `1` | 通道选择：RX1、RX2、或双通道 RX1+RX2 |
 | `frequency` | 整数（Hz） | `100000000` | RX 本振频率，内部 LO `47 MHz .. 6.2 GHz`（OCH ≥ 1.1.2 + 固件 v2026.12.26+；外部 LO 为 `70 MHz .. 4 GHz`，支持运行中热调参） |
 | `bandwidth` | 整数（Hz） | `3000000` | 模拟射频带宽，`200 kHz .. 56 MHz`（支持运行中更新） |
 | `agc` | `0` / `1` / `2` / `3` | `2` | 增益模式：Manual(0)、Fast(1)、Slow(2)、Hybrid(3) |
 | `gain1` / `gain2` | 整数（dB） | `30` | 手动增益（`-3 .. 76`，按当前 LO 频段自动限幅，见下表） |
+| `fir_mode` *(Advanced)* | `'auto'` / `'off'` | `'auto'` | AD9361 硬件抽取/插值 FIR 策略：`'auto'` 自动按采样率启用 4 档 Kaiser FIR（OCH ≥ 1.1.3）；`'off'` 强制旁路（要求 `>= 2.083 MS/s`） |
 | `dc_correction` *(Advanced)* | `'default'` / `'on'` / `'off'` | `'default'` | AD9361 RX DC 跟踪校正开关 |
 | `iq_correction` *(Advanced)* | `'default'` / `'on'` / `'off'` | `'default'` | AD9361 RX 正交 IQ 跟踪校正开关 |
 | `lo_source` *(Advanced)* | `'internal'` / `'external'` | `'internal'` | RX LO 来源（外部输入需为 2× RF 频率，支持 70 MHz..4 GHz） |
@@ -308,7 +309,7 @@ GRC_BLOCKS_PATH=$(python3 -c "import omnicore_gr; from pathlib import Path; prin
 | `frequency` | 整数（Hz） | `100000000` | TX 本振频率，内部 LO `47 MHz .. 6.2 GHz`（外部 LO 为 `70 MHz .. 4 GHz`） |
 | `bandwidth` | 整数（Hz） | `3000000` | 发射射频带宽，`200 kHz .. 56 MHz` |
 | `attenuation1` / `attenuation2` | 实数（dB） | `60` | 发射衰减，`0 .. 89.75 dB`（`0.25 dB` 步进自动量化） |
-| `lo_source` / `reference_source` / `time_source` *(Advanced)* | 同上 | `'internal'` / `'none'` | TX LO 源、10 MHz 参考源与 PPS 时间源 |
+| `fir_mode` / `lo_source` / `reference_source` / `time_source` *(Advanced)* | 同上 | `'auto'` / `'internal'` / `'none'` | 硬件 FIR 策略、TX LO 源、10 MHz 参考源与 PPS 时间源 |
 | `transfer_bytes` / `usb_queue_depth` / `host_buffer_bytes` *(Advanced)* | 同上 | `0`（默认 `192 KiB` / `32` / `64 MiB`） | USB 异步块大小、队列深度与主机环形缓冲（范围同上） |
 
 - **端口**：1 或 2 路 `complex64` 输入（满量程为 `±1.0`）；可选输入消息端口 `command`（PMT dict 或 `(key . value)` pair）。
@@ -435,7 +436,7 @@ tb.run()
 
 向 `Source` 或 `Sink` 的 `command` 端口发送 PMT 字典（`pmt.to_pmt({"freq": 2.4e9, "gain1": 35})`）或单个键值对（`pmt.cons(pmt.intern("freq"), pmt.from_double(2.4e9))`，可直接连接 GRC 的 `QT GUI Message Edit Box`）：
 
-- 通用字段：`freq` / `frequency`、`rate` / `sample_rate`、`bandwidth` / `bw`、`hop_timing`（`{"dwell_us": 100.0, "guard_us": 20.0}`）、`hop_stop`（真值）。
+- 通用字段：`freq` / `frequency`、`rate` / `sample_rate`、`bandwidth` / `bw`、`fir_enabled`（布尔值或 `(rx_bool, tx_bool)`）、`hop_timing`（`{"dwell_us": 100.0, "guard_us": 20.0}`）、`hop_stop`（真值）。
 - `Source` 专用：`agc`、`gain`（同时设置两路）、`gain1`、`gain2`。
 - `Sink` 专用：`attenuation` / `atten`（同时设置两路）、`attenuation1`、`attenuation2`。
 
@@ -474,13 +475,33 @@ results = omnicore_gr.multi_sync([master, slave], mode="chain", mcs=True, start_
 print(results)
 ```
 
+### 7. AD9361 硬件 FIR 状态查询与自定义 `.ftr` 装载
+
+默认 `fir_mode="auto"` 下，OCH 1.1.3+ 会在 `<= 61.44 MS/s` 自动装载匹配的线性相位 Kaiser FIR；若需旁路或装载 ADI Filter Wizard 生成的 `.ftr` / 自定义 `int16` 系数（调用后该设备句柄自动切为手动 FIR 策略）：
+
+```python
+from omnicore_gr import Device, read_ftr
+
+dev = Device(sample_rate=1_000_000)  # OCH 1.1.3+ 自动启用 128-tap 4x FIR，支持低至 520,834 Hz
+dev.open()
+print("当前 RX FIR:", dev.get_fir("rx"))
+
+# 解析并装载 ADI .ftr 滤波器文件（含 RTX/RRX 时钟行时可传 coefficients_only=True）
+spec = dev.load_ftr("my_channel_filter.ftr", enable=True)
+# 或直接上传自定义系数：dev.set_fir("rx", taps_i16, factor=2, gain_db=-6, enabled=True)
+dev.close()
+```
+
 ---
 
 ## 运行机制与边界细节
 
-- **默认关闭 FIR、采样率范围与 `122.88 MS/s` `1R1T` 超频**：
-  - OCH 0.9.0+ 在首次配置时默认关闭 AD9361 硬件 FIR（`fir_enable=0,0`），此时硬件最低采样率为 **`2,083,334` Hz**（推荐 **`≥ 2.5 MS/s`**），双通道 `2R2T` 最高 **`61.44 MS/s`**。
-  - **单通道 `1R1T` 超频（`> 61.44 .. 122.88 MS/s`）**：在 OCH **1.1.1+** 与固件 **v2026.12.25.1+**（`overclock_122m=1`）下，当收/发均不超过单通道（`mask` 为 `1` 或 `2`）时支持最高 **`122.88 MS/s`**（`1R`、`1T` `12-bit/8-bit` 及 `1T1R` `8-bit` 全双工），并自动保持 AD9361 宽带模拟基带滤波器（BBF / TIA）。
+- **自动 4 档抽取/插值 FIR、采样率范围（`520.834 kS/s – 61.44 MS/s`）与 `122.88 MS/s` `1R1T` 超频**：
+  - **自动 4 档线性相位 Kaiser FIR（OCH 1.1.3+，默认 `fir_mode='auto'`）**：当固件具备 `fir_upload=1` 与 `clock_config=1` 时，OCH 在 `<= 61.44 MS/s` 自动按采样率启用对称 RX+TX FIR 提升 ADC/DAC Σ-Δ 过采样比（消除低增益下约 `+16 dB` 的带边噪声隆起）：
+    - `520,834 Hz .. 20 MS/s`：`128` 抽头 **`4×`**（`rx_gain = -6 dB`、`tx_gain = 0 dB`，同时解锁 **`520.834 kS/s .. 2.083 MS/s`** 低采样率段）；
+    - `20 .. 40 MS/s`：`128` 抽头 `2×`；`40 .. 53.33 MS/s`：`96` 抽头 `2×`；`53.33 .. 61.44 MS/s`：`64` 抽头 `2×`。
+    - 若需强制旁路芯片内 FIR，可在 GRC `Advanced` 中设 `fir_mode='off'`（此时无 FIR 硬件下限为 **`2,083,334` Hz**）；调用 `Device.set_fir()` / `load_ftr()` / `set_fir_enabled()` 则切为手动 FIR 策略。
+  - **单通道 `1R1T` 超频（`> 61.44 .. 122.88 MS/s`）**：在 OCH **1.1.1+** 与固件 **v2026.12.25.1+**（`overclock_122m=1`）下，当收/发均不超过单通道（`mask` 为 `1` 或 `2`）时支持最高 **`122.88 MS/s`**（`1R`、`1T` `12-bit/8-bit` 及 `1T1R` `8-bit` 全双工），自动旁路 FIR 并保持 AD9361 宽带模拟基带滤波器（BBF / TIA）。
 - **全模式对称舍入 `8-bit` USB IQ**：OCH **1.1.0+** 配合固件 **v2026.12.25+**（`CH32H417_IP 0x01030003`，`iq8_all_modes=1`）在所有通道组合（`1R/1T/2R/2T/1T1R/2R1T/2T1R/2T2R`）下均支持无直流偏置（奇偶舍入）`8-bit` USB IQ，将单样点 USB 线带宽从 `3 B` 降至 `2 B`；旧版 `iq8_2t2r=1` 固件仍保持 `2T2R` 兼容。
 - **扩展内部本振频率范围（`47 MHz – 6.2 GHz`）**：OCH **1.1.2+** 配合固件 **v2026.12.26+**（或 Linux 镜像 **v1.5.2+**）将 AD9361 内部 RFPLL 可调范围（含收发与硬件快速跳频字典）由 `70 MHz – 6 GHz` 扩展至 **`47 MHz – 6.2 GHz`**；外部本振（`lo_source='external'`）仍严格按 UG-570 限制为 `70 MHz – 4 GHz`。
 - **RX 增益频段限幅与 TX 衰减量化**：
@@ -497,7 +518,8 @@ print(results)
 
   | 采样率区间（`sample_rate`） | 自动 `Min Output Buffer`（样点/通道） | 每通道内存 | 对应时间深度 | 适用说明 |
   | --- | --- | --- | --- | --- |
-  | `≤ 10 MS/s`（`2.083..10`） | `65,536` | `512 KiB` | `6.6 .. 31.5 ms` | 窄带低延迟，避免低速下积累过久 |
+  | `≤ 2 MS/s`（`520.8k..2`） | `32,768` | `256 KiB` | `16.4 .. 62.9 ms` | 低采样率 4× 自动 FIR 窄带流，兼顾吞吐与交互响应延迟 |
+  | `2 .. 10 MS/s` | `65,536` | `512 KiB` | `6.6 .. 32.8 ms` | 常规窄带低延迟，避免低速下积累过久 |
   | `10 .. 32 MS/s` | `131,072` | `1 MiB` | `4.1 .. 13.1 ms` | 中宽带 12-bit 双工推荐，实测单块调度大于 OCH 192 KiB 传输单元 |
   | `32 .. 50 MS/s` | `262,144` | `2 MiB` | `5.2 .. 8.2 ms` | 兼容旧常量 `DEFAULT_BUFFER_ITEMS`，47 MS/s 2T2R 8-bit 稳跑 |
   | `50 .. 61.44 MS/s` | `524,288` | `4 MiB` | `8.5 .. 10.5 ms` | 61.44 MS/s 满速 2T2R 双工稳跑，显著压低调度次数 |
@@ -547,7 +569,7 @@ python3 examples/file_stream_check.py /path/to/nvme_dir --format cf32
 | `Expected 64-bit OmniCore Host >= 0.7.0` | 运行的 Python 不是 64 位，或系统加载了旧版 0.6.x OCH 动态库 |
 | Linux / macOS 下 GRC 找不到 OmniCore Source / Sink | 检查 `~/.bashrc`（或 `~/.zshrc`）是否已正确导出 `GRC_BLOCKS_PATH`，或先用 `omnicore-grc` 启动 |
 | 全双工报 `Use at most one Source and one Sink` 或采样率冲突 | 同一流图共板收发时，两个块必须使用相同的 `sample_rate`、`iq_bits` 与 `serial`；同一进程多流图需传 `graph=tb` |
-| `47..70 MHz` / `6.0..6.2 GHz` 频段、`8-bit USB IQ` 或 `> 61.44 MS/s` 超频报错 | `47 MHz – 6.2 GHz` 扩展本振需 **OCH ≥ 1.1.2** 与固件 **v2026.12.26+**（Linux 镜像 **v1.5.2+**）；非 `2T2R` `8-bit` 与 `122.88 MS/s` 超频需 **OCH ≥ 1.1.1** 与固件 **v2026.12.25.1+** |
+| `< 2.083 MS/s` 低采样率、`47..70 MHz` / `6.0..6.2 GHz` 频段、`8-bit USB IQ` 或 `> 61.44 MS/s` 超频报错 | `520.834 kS/s .. 2.083 MS/s` 需 `fir_mode='auto'` 与 **OCH ≥ 1.1.3**；`47 MHz – 6.2 GHz` 扩展本振需 **OCH ≥ 1.1.2** 与固件 **v2026.12.26+**（推荐 **v2026.12.29+** / Linux **v1.6.0+**）；非 `2T2R` `8-bit` 与 `122.88 MS/s` 超频需 **OCH ≥ 1.1.1** |
 | Windows `och find` 找不到板卡 | 运行 `och-driver check`，需要时以管理员执行 `och-driver install` |
 
 ---

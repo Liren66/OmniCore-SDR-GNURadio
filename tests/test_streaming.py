@@ -12,10 +12,10 @@ from omnicore_gr import Device, Sink, Source, _och
 
 
 class LoopbackAPI:
-    """Stand-in for the OCH 1.1.2 ABI with deterministic RX, backpressure, and a gap."""
+    """Stand-in for the OCH 1.1.3 ABI with deterministic RX, backpressure, and a gap."""
     def __init__(self):
-        self.version_str = "1.1.2"
-        self.version_tuple = (1, 1, 2)
+        self.version_str = "1.1.3"
+        self.version_tuple = (1, 1, 3)
         self.open_count = self.close_count = 0
         self.destroyed, self.started = [], []
         self.configs, self.tx, self.tx_flags, self.tx_times = [], [], [], []
@@ -265,6 +265,7 @@ class StreamingTest(unittest.TestCase):
 
     def test_source_tiered_min_output_buffer(self):
         for rate, expected in (
+            (1_000_000, 32_768),
             (4_000_000, 65_536),
             (20_000_000, 131_072),
             (47_000_000, 262_144),

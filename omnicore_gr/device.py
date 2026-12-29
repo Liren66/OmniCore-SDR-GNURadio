@@ -2,6 +2,8 @@
 import ctypes as C
 import logging
 import os
+from pathlib import Path
+import re
 import sys
 from threading import Event, RLock, Thread
 from weakref import WeakKeyDictionary, WeakValueDictionary
@@ -39,10 +41,12 @@ def _configure_logger():
 _LOGGER = _configure_logger()
 
 # AD9361 limits matching OmniCore Host bindings/common/Mapping.hpp & configuration.cpp.
-# OCH 0.9.0+ disables the AD9361 FIR by default, giving ~2.083 MSPS minimum rate.
+# OCH 1.1.3+ enables automatic 4-tier decimation/interpolation Kaiser FIR for <= 61.44 MSPS
+# (4x tier <= 20 MSPS unlocks rates down to ceil(25 MHz / 48) = 520,834 Hz; FIR-off floor is 2,083,334 Hz).
 # OCH 1.1.0+ supports single-channel 1R1T overclock above 61.44 MSPS up to 122.88 MSPS.
 # OCH 1.1.2+ extends internal LO range to 47 MHz..6.2 GHz; external LO stays 70 MHz..4 GHz per UG-570.
-MIN_SAMPLE_RATE = 2_083_334
+MIN_SAMPLE_RATE = 520_834
+MIN_NO_FIR_SAMPLE_RATE = 2_083_334
 MAX_STANDARD_SAMPLE_RATE = 61_440_000
 MAX_SAMPLE_RATE = 122_880_000
 MIN_FREQUENCY = 47_000_000
@@ -152,6 +156,128 @@ def _parse_sync_mode(value):
     return _SYNC_MODES[key]
 
 
+def _parse_fir_mode(value):
+    if value is None:
+        return "auto"
+    if isinstance(value, bool):
+        return "auto" if value else "off"
+    key = str(value).strip().lower()
+    if key in ("", "auto", "default", "on", "true", "1"):
+        return "auto"
+    if key in ("off", "false", "0", "bypass", "disabled", "none"):
+        return "off"
+    raise ValueError(f"fir_mode must be 'auto' or 'off', got {value!r}")
+
+
+_FTR_INT_RE = re.compile(r"^[+-]?\d+$")
+
+
+def read_ftr(path_or_text, *, coefficients_only=False):
+    """Parse an ADI AD9361 .ftr filter file or string into {'rx': ..., 'tx': ...} specs.
+
+    Matches OmniCore Host's FTR validation rules (int16 taps in 16..128 step 16,
+    mask=3, factor in {1,2,4}, RX gain in {-12,-6,0,6} dB, TX gain in {-6,0} dB,
+    TX factor 1 <= 64 taps). Profile clock/bandwidth lines (RTX/RRX/BWTX/BWRX) are
+    rejected unless coefficients_only=True.
+    """
+    if isinstance(path_or_text, Path):
+        raw_text = path_or_text.read_text(encoding="utf-8-sig")
+    else:
+        s = str(path_or_text)
+        if "\n" not in s and "\r" not in s and Path(s).is_file():
+            raw_text = Path(s).read_text(encoding="utf-8-sig")
+        else:
+            raw_text = s.lstrip("\ufeff")
+
+    if len(raw_text.encode("utf-8")) > 256 * 1024:
+        raise ValueError("FTR content exceeds 256 KiB limit")
+
+    headers = {}
+    ignored_profile = []
+    coef_rows = []
+    col_count = None
+
+    for lineno, raw_line in enumerate(raw_text.splitlines(), 1):
+        if len(raw_line) > 4096:
+            raise ValueError(f"FTR line {lineno} exceeds 4096 bytes")
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        first = line.split()[0]
+        if first in ("TX", "RX"):
+            if coef_rows:
+                raise ValueError(f"FTR line {lineno}: {first} header must appear before coefficients")
+            if first in headers:
+                raise ValueError(f"FTR line {lineno}: duplicate {first} header")
+            tokens = line.split()
+            role = "INT" if first == "TX" else "DEC"
+            if (len(tokens) != 6 or tokens[2] != "GAIN" or tokens[4] != role or
+                    not _FTR_INT_RE.match(tokens[1]) or not _FTR_INT_RE.match(tokens[3]) or
+                    not _FTR_INT_RE.match(tokens[5])):
+                raise ValueError(f"FTR line {lineno}: invalid {first} header syntax: {line!r}")
+            mask, gain_db, factor = int(tokens[1]), int(tokens[3]), int(tokens[5])
+            if mask != 3:
+                raise ValueError(f"FTR line {lineno}: {first} channel mask must be 3 (both physical channels)")
+            if factor not in (1, 2, 4):
+                raise ValueError(f"FTR line {lineno}: {first} factor must be 1, 2, or 4")
+            valid_gains = (-6, 0) if first == "TX" else (-12, -6, 0, 6)
+            if gain_db not in valid_gains:
+                raise ValueError(f"FTR line {lineno}: unsupported {first} GAIN {gain_db} dB")
+            headers[first.lower()] = {"factor": factor, "gain_db": gain_db}
+            continue
+
+        if first in ("RTX", "RRX", "BWTX", "BWRX"):
+            if coef_rows:
+                raise ValueError(f"FTR line {lineno}: {first} must appear before coefficients")
+            tokens = line.split()
+            expected_n = 7 if first in ("RTX", "RRX") else 2
+            if len(tokens) != expected_n or not all(_FTR_INT_RE.match(tok) and int(tok) > 0 for tok in tokens[1:]):
+                raise ValueError(f"FTR line {lineno}: invalid {first} field")
+            if not coefficients_only:
+                raise ValueError(
+                    f"FTR contains {first} clock/bandwidth profile field; pass coefficients_only=True "
+                    "to load only FIR taps/factor/gain and configure sample_rate/bandwidth explicitly"
+                )
+            ignored_profile.append(first)
+            continue
+
+        parts = [p.strip() for p in line.split(",")] if "," in line else line.split()
+        if len(parts) not in (1, 2) or not all(_FTR_INT_RE.match(p) for p in parts):
+            raise ValueError(f"FTR line {lineno}: invalid coefficient row {line!r}")
+        if col_count is None:
+            col_count = len(parts)
+        elif len(parts) != col_count:
+            raise ValueError(f"FTR line {lineno}: cannot mix 1-column and 2-column coefficient rows")
+        vals = [int(p) for p in parts]
+        if any(v < -32768 or v > 32767 for v in vals):
+            raise ValueError(f"FTR line {lineno}: coefficient out of int16 range (-32768..32767)")
+        coef_rows.append(vals)
+
+    if not headers or not coef_rows:
+        raise ValueError("FTR file must contain at least one RX/TX header and 16..128 coefficients")
+    if col_count == 2 and ("tx" not in headers or "rx" not in headers):
+        raise ValueError("Two-column FTR files must declare both TX and RX headers (column 1 = TX, column 2 = RX)")
+    if col_count == 1 and len(headers) != 1:
+        raise ValueError("Single-column FTR files must declare exactly one direction header (RX or TX)")
+
+    taps = len(coef_rows)
+    if not (16 <= taps <= 128 and taps % 16 == 0):
+        raise ValueError(f"FTR tap count must be 16..128 in multiples of 16, got {taps}")
+    if "tx" in headers and headers["tx"]["factor"] == 1 and taps > 64:
+        raise ValueError("TX FIR with factor 1 permits at most 64 taps")
+
+    out = {}
+    if col_count == 2:
+        out["tx"] = {**headers["tx"], "tap_count": taps, "coefficients": [r[0] for r in coef_rows]}
+        out["rx"] = {**headers["rx"], "tap_count": taps, "coefficients": [r[1] for r in coef_rows]}
+    else:
+        only_dir = next(iter(headers))
+        out[only_dir] = {**headers[only_dir], "tap_count": taps, "coefficients": [r[0] for r in coef_rows]}
+    if ignored_profile:
+        out["ignored_profile_fields"] = ignored_profile
+    return out
+
+
 def _struct_to_dict(obj):
     out = {}
     for field_name, _ in obj._fields_:
@@ -169,13 +295,15 @@ def _struct_to_dict(obj):
 def attach(block, serial, sample_rate, iq_bits, graph, *,
            reference_source="internal", time_source="none",
            rx_lo_source="internal", tx_lo_source="internal",
-           rx_dc_correction=None, rx_iq_correction=None, pps_enabled=None):
+           rx_dc_correction=None, rx_iq_correction=None, pps_enabled=None,
+           fir_mode="auto"):
     """Collect both channel masks before the scheduler starts either worker."""
     serial = serial.strip()
     ref_val = _parse_signal_source(reference_source, "reference_source")
     time_val = _parse_time_source(time_source)
     rx_lo_val = _parse_signal_source(rx_lo_source, "rx_lo_source")
     tx_lo_val = _parse_signal_source(tx_lo_source, "tx_lo_source")
+    fir_val = _parse_fir_mode(fir_mode)
 
     with _registry_lock:
         radios = _unscoped if graph is None else _graphs.get(graph)
@@ -189,7 +317,7 @@ def attach(block, serial, sample_rate, iq_bits, graph, *,
                 reference_source=ref_val, time_source=time_val,
                 rx_lo_source=rx_lo_val, tx_lo_source=tx_lo_val,
                 rx_dc_correction=rx_dc_correction, rx_iq_correction=rx_iq_correction,
-                pps_enabled=pps_enabled,
+                pps_enabled=pps_enabled, fir_mode=fir_val,
             )
             radios[serial] = radio
         else:
@@ -199,7 +327,7 @@ def attach(block, serial, sample_rate, iq_bits, graph, *,
                 reference_source=ref_val, time_source=time_val,
                 rx_lo_source=rx_lo_val, tx_lo_source=tx_lo_val,
                 rx_dc_correction=rx_dc_correction, rx_iq_correction=rx_iq_correction,
-                pps_enabled=pps_enabled,
+                pps_enabled=pps_enabled, fir_mode=fir_val,
             )
         radio.register(block)
         return radio
@@ -211,12 +339,19 @@ class Device:
     def __init__(self, serial="", sample_rate=4_000_000, iq_bits=12, *,
                  reference_source="internal", time_source="none",
                  rx_lo_source="internal", tx_lo_source="internal",
-                 rx_dc_correction=None, rx_iq_correction=None, pps_enabled=None):
+                 rx_dc_correction=None, rx_iq_correction=None, pps_enabled=None,
+                 fir_mode="auto"):
         self.serial = serial
         self.sample_rate = int(sample_rate)
+        self._fir_mode = _parse_fir_mode(fir_mode)
         if not MIN_SAMPLE_RATE <= self.sample_rate <= MAX_SAMPLE_RATE or iq_bits not in (8, 12):
             raise ValueError(
                 f"Sample rate must be {MIN_SAMPLE_RATE}..{MAX_SAMPLE_RATE} Hz and iq_bits must be 8 or 12"
+            )
+        if self._fir_mode == "off" and self.sample_rate < MIN_NO_FIR_SAMPLE_RATE:
+            raise ValueError(
+                f"Sample rates below {MIN_NO_FIR_SAMPLE_RATE} Hz (down to {MIN_SAMPLE_RATE} Hz) "
+                "require AD9361 hardware FIR decimation/interpolation (fir_mode='auto')"
             )
         self.iq_bits = iq_bits
         self.actual_sample_rate = None
@@ -228,6 +363,8 @@ class Device:
         self._rx_dc_correction = None if rx_dc_correction is None else bool(rx_dc_correction)
         self._rx_iq_correction = None if rx_iq_correction is None else bool(rx_iq_correction)
         self._pps_enabled = None if pps_enabled is None else bool(pps_enabled)
+        self._manual_fir_loaded = False
+        self._fir_off_applied = False
 
         self._blocks = WeakValueDictionary()
         self._lock = RLock()
@@ -249,7 +386,7 @@ class Device:
         return self._stream_args.get(direction)
 
     def _merge_options(self, *, reference_source, time_source, rx_lo_source, tx_lo_source,
-                       rx_dc_correction, rx_iq_correction, pps_enabled):
+                       rx_dc_correction, rx_iq_correction, pps_enabled, fir_mode="auto"):
         with self._lock:
             if reference_source != _och.SOURCE_INTERNAL:
                 if self._reference_source != _och.SOURCE_INTERNAL and self._reference_source != reference_source:
@@ -271,6 +408,14 @@ class Device:
                 if self._pps_enabled is not None and self._pps_enabled != bool(pps_enabled):
                     raise ValueError("Conflicting pps_enabled on shared OmniCore Device")
                 self._pps_enabled = bool(pps_enabled)
+            fir_val = _parse_fir_mode(fir_mode)
+            if fir_val == "off":
+                if self.sample_rate < MIN_NO_FIR_SAMPLE_RATE and not self._manual_fir_loaded:
+                    raise ValueError(
+                        f"Sample rates below {MIN_NO_FIR_SAMPLE_RATE} Hz (down to {MIN_SAMPLE_RATE} Hz) "
+                        "require AD9361 hardware FIR decimation/interpolation (fir_mode='auto')"
+                    )
+                self._fir_mode = "off"
 
     def register(self, block):
         with self._lock:
@@ -353,6 +498,18 @@ class Device:
                 f"LO frequencies in 47..70 MHz or 6.0..6.2 GHz require OmniCore Host >= 1.1.2 and firmware "
                 f"v2026.12.26+ (found OCH {getattr(self.api, 'version_str', 'unknown')})"
             )
+        if cfg.sample_rate < MIN_NO_FIR_SAMPLE_RATE and not self._manual_fir_loaded:
+            if self._fir_mode == "off":
+                raise ValueError(
+                    f"Sample rates below {MIN_NO_FIR_SAMPLE_RATE} Hz (down to {MIN_SAMPLE_RATE} Hz) "
+                    "require AD9361 hardware FIR decimation/interpolation (fir_mode='auto')"
+                )
+            if getattr(self.api, "version_tuple", (1, 1, 3)) < (1, 1, 3):
+                raise RuntimeError(
+                    f"Sample rates in {MIN_SAMPLE_RATE}..{MIN_NO_FIR_SAMPLE_RATE - 1} Hz require OmniCore Host "
+                    f">= 1.1.3 automatic 4x FIR (or manual 4x FIR via Device.set_fir); found OCH "
+                    f"{getattr(self.api, 'version_str', 'unknown')}"
+                )
         reasons = self._reconfigure_reasons(cfg)
 
         def apply():
@@ -360,6 +517,13 @@ class Device:
             self.api.check(self.api.get_config(self._handle, C.byref(cfg)), "get_config")
             self._last_config = _och.Config.from_buffer_copy(cfg)
             self.actual_sample_rate = cfg.sample_rate
+            if (self._fir_mode == "off" and not self._manual_fir_loaded and not self._fir_off_applied
+                    and cfg.sample_rate <= MAX_STANDARD_SAMPLE_RATE
+                    and getattr(self.api, "version_tuple", (1, 1, 3)) >= (1, 1, 3)):
+                fn = getattr(self.api, "set_fir_enabled", None)
+                if fn is not None:
+                    self.api.check(fn(self._handle, 0, 0), "set_fir_enabled")
+                    self._fir_off_applied = True
 
         if reasons:
             self._run_reconfigure(", ".join(reasons), apply)
@@ -468,9 +632,9 @@ class Device:
             self._start_event_thread()
             rate = self.actual_sample_rate or self.sample_rate
             _LOGGER.info(
-                "[DEVICE OPEN] serial=%s | OCH=%s | rate=%.6f MS/s | iq=%d-bit",
+                "[DEVICE OPEN] serial=%s | OCH=%s | rate=%.6f MS/s | iq=%d-bit | fir=%s",
                 self.display_serial(), getattr(self.api, "version_str", "unknown"),
-                rate / 1e6, self.iq_bits,
+                rate / 1e6, self.iq_bits, "custom" if self._manual_fir_loaded else self._fir_mode,
             )
         except Exception:
             self._close_handle()
@@ -482,6 +646,8 @@ class Device:
             handle = self._handle
             self._handle = _och.Handle()
             self._last_config = None
+            self._fir_off_applied = False
+            self._manual_fir_loaded = False
             self.api.check(self.api.close(handle), "close")
 
     def open(self):
@@ -513,6 +679,11 @@ class Device:
         if not MIN_SAMPLE_RATE <= rate <= MAX_SAMPLE_RATE:
             raise ValueError(f"Sample rate must be in {MIN_SAMPLE_RATE}..{MAX_SAMPLE_RATE} Hz")
         with self._lock:
+            if rate < MIN_NO_FIR_SAMPLE_RATE and self._fir_mode == "off" and not self._manual_fir_loaded:
+                raise ValueError(
+                    f"Sample rates below {MIN_NO_FIR_SAMPLE_RATE} Hz (down to {MIN_SAMPLE_RATE} Hz) "
+                    "require AD9361 hardware FIR decimation/interpolation (fir_mode='auto')"
+                )
             if rate > MAX_STANDARD_SAMPLE_RATE and any(getattr(b, "mask", 1) == 3 for b in self._blocks.values()):
                 raise ValueError(
                     f"Sample rates above {MAX_STANDARD_SAMPLE_RATE} Hz (up to {MAX_SAMPLE_RATE} Hz) "
@@ -971,17 +1142,113 @@ class Device:
             fn = self._require_optional("get_fir", "0.7.0")
             cfg = _och.FirConfig(struct_size=C.sizeof(_och.FirConfig))
             self.api.check(fn(h, int(dir_val), C.byref(cfg)), "get_fir")
-            return _struct_to_dict(cfg)
+            d = _struct_to_dict(cfg)
+            d["coefficients"] = d["coefficients"][: d["tap_count"]]
+            return d
+
+    def set_fir(self, direction, coefficients, *, factor=1, gain_db=0, enabled=False):
+        """Upload and verify custom AD9361 hardware FIR coefficients (switches OCH 1.1.3+ to manual FIR policy)."""
+        if isinstance(direction, int) and direction in (_och.RX, _och.TX):
+            dir_val = direction
+        else:
+            key = str(direction).strip().lower()
+            if key not in ("rx", "tx"):
+                raise ValueError(f"direction must be 'rx' or 'tx', got {direction!r}")
+            dir_val = _och.TX if key == "tx" else _och.RX
+
+        taps = [int(v) for v in coefficients]
+        tap_count = len(taps)
+        if not (16 <= tap_count <= 128 and tap_count % 16 == 0):
+            raise ValueError(f"FIR tap_count must be 16..128 in multiples of 16, got {tap_count}")
+        if any(v < -32768 or v > 32767 for v in taps):
+            raise ValueError("FIR coefficients must be signed 16-bit integers (-32768..32767)")
+        factor_val = int(factor)
+        if factor_val not in (1, 2, 4):
+            raise ValueError(f"FIR factor must be 1, 2, or 4, got {factor!r}")
+        if dir_val == _och.TX and factor_val == 1 and tap_count > 64:
+            raise ValueError("TX FIR with factor 1 permits at most 64 taps")
+        gain_val = int(gain_db)
+        valid_gains = (-6, 0) if dir_val == _och.TX else (-12, -6, 0, 6)
+        if gain_val not in valid_gains:
+            raise ValueError(f"Unsupported {'TX' if dir_val == _och.TX else 'RX'} FIR gain_db {gain_db!r}")
+
+        cfg = _och.FirConfig(
+            struct_size=C.sizeof(_och.FirConfig),
+            direction=dir_val,
+            channel_mask=3,
+            factor=factor_val,
+            tap_count=tap_count,
+            gain_db=gain_val,
+            enabled=1 if enabled else 0,
+        )
+        for idx, val in enumerate(taps):
+            cfg.coefficients[idx] = val
+
+        with self._lock:
+            h = self._require_handle()
+            fn = self._require_optional("set_fir", "0.7.0")
+
+            def _apply():
+                self.api.check(fn(h, C.byref(cfg)), "set_fir")
+                self._manual_fir_loaded = True
+                if enabled:
+                    self._fir_off_applied = False
+
+            self._apply_live_option(
+                True,
+                f"set_fir({'tx' if dir_val == _och.TX else 'rx'}, taps={tap_count}, factor={factor_val})",
+                _apply,
+            )
+
+    def load_ftr(self, path_or_text, *, enable=True, coefficients_only=False):
+        """Parse an ADI .ftr filter specification, stage RX/TX coefficients, and optionally enable both."""
+        parsed = read_ftr(path_or_text, coefficients_only=coefficients_only)
+        with self._lock:
+            self._require_handle()
+            for dir_key in ("rx", "tx"):
+                if dir_key in parsed:
+                    spec = parsed[dir_key]
+                    self.set_fir(
+                        dir_key,
+                        spec["coefficients"],
+                        factor=spec["factor"],
+                        gain_db=spec["gain_db"],
+                        enabled=False,
+                    )
+            if enable:
+                if "rx" in parsed and "tx" in parsed:
+                    self.set_fir_enabled(True, True)
+                elif "rx" in parsed:
+                    cur_tx = bool(self.get_fir("tx")["enabled"])
+                    self.set_fir_enabled(True, cur_tx)
+                elif "tx" in parsed:
+                    cur_rx = bool(self.get_fir("rx")["enabled"])
+                    self.set_fir_enabled(cur_rx, True)
+        return parsed
 
     def set_fir_enabled(self, rx_enabled, tx_enabled):
         rx_val, tx_val = (1 if rx_enabled else 0), (1 if tx_enabled else 0)
         with self._lock:
+            if not rx_val and not tx_val and self.sample_rate < MIN_NO_FIR_SAMPLE_RATE:
+                raise ValueError(
+                    f"Cannot disable hardware FIR while sample_rate={self.sample_rate} Hz < {MIN_NO_FIR_SAMPLE_RATE} Hz"
+                )
             h = self._require_handle()
             fn = self._require_optional("set_fir_enabled", "0.7.0")
+
+            def _apply():
+                self.api.check(fn(h, rx_val, tx_val), "set_fir_enabled")
+                if rx_val or tx_val:
+                    self._manual_fir_loaded = True
+                    self._fir_off_applied = False
+                else:
+                    self._fir_mode = "off"
+                    self._fir_off_applied = True
+
             self._apply_live_option(
                 True,
                 f"fir_enabled=({rx_val},{tx_val})",
-                lambda: self.api.check(fn(h, rx_val, tx_val), "set_fir_enabled"),
+                _apply,
             )
 
     def get_rx_rssi(self):

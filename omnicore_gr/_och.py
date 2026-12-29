@@ -471,7 +471,7 @@ class API:
             self.lib = C.CDLL(path)
         except OSError as exc:
             raise RuntimeError(
-                f"Cannot load {path}. Install OmniCore Host (>= 0.7.0, e.g. 1.1.2) or set OMNICORE_LIBRARY. {exc}"
+                f"Cannot load {path}. Install OmniCore Host (>= 0.7.0, e.g. 1.1.3) or set OMNICORE_LIBRARY. {exc}"
             ) from exc
 
         ptr = C.POINTER
